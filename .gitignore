@@ -1,0 +1,80 @@
+# The Patch Palace - things that must never go into the repository
+
+# Patch files are 500 MB+ and are downloaded from the Microsoft Update Catalog, not stored here
+patches/**/*.msu
+patches/**/*.cab
+patches/**/*.exe
+patches/**/*.msp
+patches/**/*.iso
+patches/**/*.zip
+patches/_info/
+
+# Logs contain server names and operator identities
+logs/
+
+# References are for internal use only and contain sensitive information 
+references/
+
+# Server lists are site-specific; commit only the placeholder samples
+# (remove the next three lines if you DO want your real lists in the repo)
+PatchGroup-*.txt
+!PatchGroup-A.txt
+!PatchGroup-B.txt
+!PatchGroup-C.txt
+
+# Reports contain host names, account names and findings
+reports/
+
+# Saved results (one file per server: every collector's last result), the copy written for a server without WinRM
+# and the spoke's settings: host names, account names, findings, site paths
+state/
+
+# Code-signing requests made on the About tab name your organisation and this PC
+signing/
+
+# SOE standards and the security profile / tailoring describe YOUR environment and risk decisions.
+# Remove these two lines if you want them versioned in a private repository.
+soe/*.json
+security/*.json
+# what the Settings tab saved: your products, change system and rules
+settings/*.json
+settings/*.part
+
+# Development only (the IDE): the build and test scripts are not part of the published tool
+Build-*.ps1
+tests/
+# the capability brief (brochure.html and the PDF built from it)
+brochure/
+
+# The Download Toolkit (companion\): what it saved for this site and its last run, and the library it keeps when it
+# is not beside the WinRM toolkit (its logs\ and reports\ are covered by the rules above). The manifest and checksums
+# it writes beside the WinRM toolkit's patches\ and software\ name the operator and stay out too
+companion/settings/*.json
+companion/settings/*.part
+companion/library/
+# the simple companion: the versions a site has deployed are the site's own (the example file is the one that ships)
+companion/simple/deployed-versions.txt
+library-manifest.json
+library-manifest.json.part
+library-manifest.json.lock
+CHECKSUMS.txt
+# a download in progress (the file arrives in _incoming\ of its product's folder and is checked there)
+_incoming/
+patches/**/*.part
+software/**/*.part
+
+# Editor / OS noise
+Thumbs.db
+desktop.ini
+*.swp
+.vscode/
+CODE-REVIEW.md
+ROADMAP.md
+
+# change records (server names, ticket numbers) and software installers
+changes/
+software/**/*.exe
+software/**/*.msi
+software/**/*.msp
+software/**/*.zip
+software/_info/
