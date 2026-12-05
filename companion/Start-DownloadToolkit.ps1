@@ -1,7 +1,7 @@
 ﻿# =====================================================================
 #  Start-DownloadToolkit.ps1  -  THE ENTRY POINT  (PowerShell 5.1, WinForms)
 # ---------------------------------------------------------------------
-#  Sysadmin Download Toolkit: the companion of the Sysadmin WinRM Toolkit for the side
+#  Airgap Download Toolkit: the companion of the Airgap WinRM Toolkit for the side
 #  that HAS internet.  It fetches the newest appropriate update of every product in
 #  data\products.psd1 - Windows and .NET cumulative updates from the Microsoft Update
 #  Catalog, VMware Tools from the VMware package site, any product with a fixed link -

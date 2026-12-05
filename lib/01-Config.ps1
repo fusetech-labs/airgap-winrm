@@ -43,7 +43,7 @@ if (-not $script:RootFolder) { $script:RootFolder = (Get-Location).Path }
 
 $script:Config = @{
     # ---- Identity ----
-    ToolName       = 'Sysadmin WinRM Toolkit'   # banner, window title, reports
+    ToolName       = 'Airgap WinRM Toolkit'     # banner, window title, reports
     # the version stays plain quoted text, in this file: the migration of an older copy reads it from the text of the
     # file, never runs it, and refuses a folder whose version is newer than its own or cannot be read (71-About-Migration)
     ToolVersion    = '2.4'
@@ -264,5 +264,5 @@ $script:Banner = @'
   | |_    | | | | \___ \  |  _|     | |   |  _|   | |     | |_| |   | |       / _ \   |  _ \  \___ \
   |  _|   | |_| |  ___) | | |___    | |   | |___  | |___  |  _  |   | |___   / ___ \  | |_) |  ___) |
   |_|      \___/  |____/  |_____|   |_|   |_____|  \____| |_| |_|   |_____| /_/   \_\ |____/  |____/
-   Sysadmin WinRM Toolkit: patching, software, health, security and commands over WinRM (5985, or 5986 over HTTPS)
+   Airgap WinRM Toolkit: patching, software, health, security and commands over WinRM (5985, or 5986 over HTTPS)
 '@

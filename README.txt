@@ -1,4 +1,4 @@
-Sysadmin WinRM Toolkit  -  how to start it, and how to sign it
+Airgap WinRM Toolkit  -  how to start it, and how to sign it
 =================================================================
 
 README.md says what the tool is and how to install it; MANUAL.md is the full

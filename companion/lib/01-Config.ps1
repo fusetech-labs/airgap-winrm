@@ -24,9 +24,9 @@ $script:DefaultLibraryFolder = $(if ($script:BesideToolkit) { $script:CompanionP
 
 $script:Config = @{
     # ---- Identity ----
-    ToolName       = 'Sysadmin Download Toolkit'   # banner, window title, reports
+    ToolName       = 'Airgap Download Toolkit'     # banner, window title, reports
     ToolVersion    = '1.1'
-    CompanionOf    = 'Sysadmin WinRM Toolkit'      # the toolkit whose library this tool keeps
+    CompanionOf    = 'Airgap WinRM Toolkit'        # the toolkit whose library this tool keeps
     SourceUrl      = 'https://github.com/fusetech-labs/airgap-winrm'   # the About tab shows it to copy
     Author         = 'rumblecipher'
     SupportEmail   = 'products@fusetech.com.au'    # the About tab shows it to copy; the tool sends no mail
@@ -109,5 +109,5 @@ $script:Banner = @'
   | |_    | | | | \___ \  |  _|     | |   |  _|   | |     | |_| |   | |       / _ \   |  _ \  \___ \
   |  _|   | |_| |  ___) | | |___    | |   | |___  | |___  |  _  |   | |___   / ___ \  | |_) |  ___) |
   |_|      \___/  |____/  |_____|   |_|   |_____|  \____| |_| |_|   |_____| /_/   \_\ |____/  |____/
-   Sysadmin Download Toolkit: the update library for the airgap, fetched and verified on the internet side
+   Airgap Download Toolkit: the update library for the airgap, fetched and verified on the internet side
 '@

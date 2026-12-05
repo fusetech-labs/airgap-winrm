@@ -1,7 +1,7 @@
 ﻿# =====================================================================
 #  Start-WinRMToolkit.ps1  -  THE ENTRY POINT  (PowerShell 5.1, WinForms)
 # ---------------------------------------------------------------------
-#  Sysadmin WinRM Toolkit: five consoles over one WinRM engine.
+#  Airgap WinRM Toolkit: five consoles over one WinRM engine.
 #    O/S Patching - patch status and installs (Windows + .NET updates), reboots, roles, software currency
 #    Software     - third-party software: stage, install / update (reboot suppressed), remove
 #    Health       - services, tasks, failed logons, dormant software, SOE standards
