@@ -1,11 +1,11 @@
 ﻿# =====================================================================
-#  30-Console-Health.ps1  -  THE HEALTH CONSOLE (tab 2)
+#  30-Console-Health.ps1  -  THE HEALTH CONSOLE (tab 3)
 #  Airgap WinRM Toolkit  -  Copyright Fusetech
 #  SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # ---------------------------------------------------------------------
 #  Three pages inside the tab:
 #    HEALTH CHECKS  - read-only checks per server from the Health, Status,
-#                     Inventory and Gpo collectors:
+#                     Inventory, Agents, Settings and Gpo collectors:
 #                     automatic services not running, scheduled tasks with a
 #                     failing last result, failed logons and lockouts, dormant
 #                     software, disk space, uptime and pending reboot, event
@@ -20,12 +20,15 @@
 #                     settings every server must have.  The sysadmin composes
 #                     it from scanned servers (the picker), from the fleet, or
 #                     by hand, and compares servers against it.
-#  Three collectors run ON the servers (read-only): Health, Agents, Settings.
-#  Settings is shared with the Security console.
+#  Four collectors run ON the servers (read-only): Probes, Health, Agents,
+#  Settings.  Settings is shared with the Security console.
 # =====================================================================
 
 # ---------------------------------------------------------------------
 #  REVIEW RECORD  -  30-Console-Health.ps1  (new in version 2)
+#  Review of the comments before release, 2026-12-15 (CR40, see CODE-REVIEW.md).  Changed here: CR40-02 H-TIM-01
+#  gives the reason a time service could not be read in its own text; the log line of Check health counts the errors
+#  of the hours the setting EventWindowHours names.
 # ---------------------------------------------------------------------
 #  HUMAN REVIEW  (fill in by hand and keep it in the file)
 #  Reviewer   : _______cf_______________________   Date : __30-10-2026____________
@@ -657,8 +660,8 @@ $script:RemoteSettingsScript = {
 
     # Defender, ASR, exploit protection
     # Defender: "not installed" only when its cmdlets are missing or its service is off (a third-party antivirus); any other
-    # error is "ERROR: ..." for the checks to Warn on.  The ASR preferences are read on their own: a failure there no longer
-    # wrote Installed=False after Installed=True (the last value wins) (R6-D20)
+    # error is "ERROR: ..." for the checks to Warn on.  The ASR preferences are read on their own, so a failure there
+    # cannot write Installed=False after Installed=True (the last value wins) (R6-D20)
     $mp = $null
     try {
         $mp = Get-MpComputerStatus -ErrorAction Stop
@@ -764,7 +767,7 @@ $script:RemoteSettingsScript = {
 function Get-ServerHealth {
     param([Parameter(Mandatory = $true)][string[]]$ComputerName)
     $b = Get-BenignData
-    $summary = { param($r) ('CPU {7}% busy, memory {8}% free, {0} auto services stopped (before benign list), {1} failing tasks, {2} failed logons, {3} errors in {4} h, time offset {5}s{6}' -f @($r.StoppedAuto).Count, @($r.FailingTasks).Count, $r.LogonFailureTotal, $r.ErrorCount, $r.WindowHours, $r.TimeOffsetSec, $(if (@($r.Errors).Count -gt 0) { ' (' + @($r.Errors).Count + ' collector errors)' } else { '' }), $r.CpuPercent, $r.MemoryFreePct) }
+    $summary = { param($r) ('CPU {7}% busy, memory {8}% free, {0} auto services stopped (before benign list), {1} failing tasks, {2} failed logons, {3} errors in {4} h, time offset {5}s{6}' -f @($r.StoppedAuto).Count, @($r.FailingTasks).Count, $r.LogonFailureTotal, $r.ErrorCount, $(if ($r.EventWindowHours) { $r.EventWindowHours } else { $r.WindowHours }), $r.TimeOffsetSec, $(if (@($r.Errors).Count -gt 0) { ' (' + @($r.Errors).Count + ' collector errors)' } else { '' }), $r.CpuPercent, $r.MemoryFreePct) }
     return (Invoke-Collector -Name 'Health' -ScriptBlock $script:RemoteHealthScript -ComputerName $ComputerName -ArgumentList @($script:Config.LogonFailWindowHours, $script:Config.MaxEvents, $script:Config.TaskFailDays, $script:Config.CertExpiryDays, [int[]]@($b.TaskOkCodes), $script:Config.EventWindowHours, $script:Config.CpuSampleSeconds) -Summary $summary)
 }
 
@@ -809,8 +812,8 @@ function Get-HealthReadError {
 # ---------------------------------------------------------------------
 #  LOCAL ACCOUNTS.  The Settings collector lists the server's local users
 #  and local groups (LocalUsers, LocalGroups: read through ADSI, no module
-#  loaded).  These two turn the lines into objects for the checks of both
-#  consoles: H-ACC-* below, SEC-ACC-* in 40-Console-Security.ps1.
+#  loaded).  Get-LocalAccounts turns the lines into objects for the checks
+#  of both consoles: H-ACC-* below, SEC-ACC-* in 40-Console-Security.ps1.
 # ---------------------------------------------------------------------
 # a principal that stands for "nearly everybody": judged on the name after the last backslash (CORP\Domain Users)
 $script:BroadPrincipals = @('Everyone', 'Authenticated Users', 'Users', 'Domain Users', 'Domain Computers', 'INTERACTIVE', 'NETWORK', 'ANONYMOUS LOGON', 'Guests', 'Domain Guests')
@@ -1077,7 +1080,7 @@ New-Check -Id 'H-TIM-01' -Console 'Health' -Group 'Time' -Title 'Time synchronis
         param($c)
         $src = [string]$c.Health.TimeSource; $off = [string]$c.Health.TimeOffsetSec; $age = [string]$c.Health.LastSyncHours
         $svcErr = @($c.Health.Errors | Where-Object { [string]$_ -like 'w32tm: the Windows Time service is *' })
-        if ($svcErr.Count -gt 0) { return (Fail ([string]$svcErr[0]).Substring(7) + ' - the clock is not being synchronised') }
+        if ($svcErr.Count -gt 0) { return (Fail (([string]$svcErr[0]).Substring(7) + ' - the clock is not being synchronised')) }
         if (-not $src) { return (Warn 'w32tm did not report a source (service stopped?)') }
         if ($src -match 'Local CMOS Clock|Free-running|Type=NoSync') { return (Fail "source is '$src' - not synchronised") }
         # no "Source:" line could be read (a w32tm in another language): the registry says how the service is set up, not whether it is in sync
@@ -1339,7 +1342,7 @@ function Save-SoeStandard {
     $Standard | Add-Member -NotePropertyName updated -NotePropertyValue (Get-Date -Format 'yyyy-MM-dd HH:mm') -Force   # also on a standard written without it
     $Standard.items = @($Standard.items)
     Save-ToolJson -Object $Standard -Path (Get-SoeStandardPath -Name $Standard.name)
-    Clear-CheckRowCache    # H-SOE-01 compares against this standard
+    Clear-CheckRowCache -Console 'Health'    # H-SOE-01 compares against this standard; no Security check reads one
     Write-PatchLog ("SOE standard '{0}' saved with {1} item(s) by {2}" -f $Standard.name, @($Standard.items).Count, (Get-OperatorIdentity)) 'OK'
 }
 
@@ -1539,7 +1542,8 @@ function Compare-SoeStandard {
 function Get-HealthCellColours {
     # The colour of every grid cell that stands for a check: the check's own light, so a green or amber cell shows as
     # such in a row that is red for another finding.  The row colour is the worst light; a cell without a check behind
-    # it (Server, Group, Checked, Worst) keeps it.  The three counts take their own colour when above zero.
+    # it (Server, Group, Worst) keeps it; Last checked takes the colour of its age.  The three counts take their own
+    # colour when above zero.
     param([object[]]$Checks, $Counts)
     $lightOf = @{}
     foreach ($r in @($Checks)) { $lightOf[[string]$r.Id] = [string]$r.Light }
@@ -1667,7 +1671,8 @@ function Get-HealthDetailsHtml {
         @{ Heading = 'Machine certificates expiring'; Rows = (ConvertFrom-PipeLines -Lines $h.Certs -Columns @('Subject', 'Expires', 'Thumbprint', 'Days left')); Columns = @('Subject', 'Expires', 'Days left', 'Thumbprint') },
         @{ Heading = 'Agents'; Rows = $agents; Columns = @('Agent', 'Running', 'Version', 'Detail'); Note = $agentNote },
         @{ Heading = 'Collector errors'; Lines = @($h.Errors); Note = 'Queries the Health collector could not run on this server (H-COL-01).' })
-    # the SOE comparison right after the checks: every rule of the group's standard against this server
+    # the SOE comparison - after the checks and the sections of a domain controller or a role: every rule of the
+    # group's standard against this server
     $soeName = Get-SoeStandardNameForServer -Server $Server
     $soeRows = @()
     if ($soeName -and (Test-Path -LiteralPath (Get-SoeStandardPath -Name $soeName))) {
@@ -1682,11 +1687,13 @@ function Get-HealthDetailsHtml {
     if ($dirText) { $facts += , @('Directory', $dirText) }
     $rights = Get-UnelevatedNote -Result $h
     if ($rights) { $facts += , @('Rights', $rights) }
-    # ... and a server's SQL Server instances and certification authority (49-ServerRoles.ps1; nothing where it has neither)
+    # ... and a server's SQL Server instances, certification authority and DNS server (49-ServerRoles.ps1; nothing
+    # where it has none of them)
     $roles = @(Get-RolesDetailsSections -Server $Server)
     $sections = @($sections[0]) + $directory + $roles + @($soeSection) + @($sections | Select-Object -Skip 1)
     $sections += @(Get-GpoDetailsSections -Server $Server)
     $sections += @(Get-ScriptsDetailSections -Server $Server)   # the scripts and tasks scan, when it has run (31-Health-Scripts.ps1)
+    $sections += @(Get-TaskDetailSections -Server $Server)      # the toolkit's own scheduled tasks, when Task Scheduler has asked (81-Commands-Tasks.ps1)
     $sections += Get-ChangeLogSection -Server $Server
     return (New-DetailsHtml -Title "Health: $Server" -Subtitle 'every check with its evidence and fix, the SOE comparison, then what the collector read' -Console 'Health' -Facts $facts -Sections $sections)
 }
@@ -1704,7 +1711,7 @@ function Export-HealthReport {
     $attention = @(Get-HealthAttentionRows -Servers $servers | ForEach-Object { [pscustomobject]@{ Level = $_.Level; Item = $_.Item; Servers = $_.Servers; Which = (@($_.Members) -join ', '); Example = $_.Example; Light = $(switch ($_.Level) { 'Critical' { 'Red' } 'Unreachable' { 'Red' } 'Warning' { 'Amber' } default { 'Grey' } }) } })
     # the domain controllers among them: a row each, dcdiag test by test, every replication link (48-Directory.ps1; none = no tables)
     $directory = @(Get-DirectoryReportSections -Servers $servers)
-    $directory += @(Get-RolesReportSections -Servers $servers)   # every SQL Server instance, every certification authority (49-ServerRoles.ps1)
+    $directory += @(Get-RolesReportSections -Servers $servers)   # every SQL Server instance, certification authority and DNS server (49-ServerRoles.ps1)
     $cap = Get-HealthCapacityFigures -Servers $servers
     foreach ($m in @(@('Processor busy', 'Cpu'), @('Memory used', 'Memory'), @('Disk used (fullest volume)', 'Disk'))) {
         $fg = $cap.($m[1])
@@ -1931,7 +1938,7 @@ function New-HealthGauge {
 
 function New-HealthAttentionRow {
     # One line of the attention list.  Members (critical servers first) / Id / Order ride along for the details page and
-    # the sort.  Where lists every server by its short name: the column cuts it with "..." and the tooltip has them all,
+    # the sort.  Where lists the first 40 servers by their short names, then "...", and the tooltip has them all,
     # so a line about 3 servers and one about 300 read the same way.
     param([string]$Id, [string]$Level, [string]$Item, [string[]]$Members, [int]$Of, [string]$Example, [int]$Order)
     $short = @($Members | ForEach-Object { Get-ShortServerName $_ })
@@ -2238,7 +2245,7 @@ function Show-SoePicker {
     }
     $combo.Add_SelectedIndexChanged($reload); $combo.Add_TextChanged($reload); $typeCombo.Add_SelectedIndexChanged($reload); $filter.Add_TextChanged($reload)
     $all.Add_CheckedChanged({ Set-GridChecks -Grid $grid -Checked $all.Checked; & $refreshCount })
-    $grid.Add_ItemChecked({ & $refreshCount })
+    $grid.Add_ItemChecked({ if ($script:GridSorting) { return }; & $refreshCount })
     if ($combo.Items.Count -gt 0) { $combo.SelectedIndex = 0 }
     $picked = @()
     if ($dlg.ShowDialog($script:Gui['Form']) -eq 'OK') {
@@ -2436,8 +2443,8 @@ function Get-SoeItemProblem {
 }
 
 function Show-SoeItemEditor {
-    # "Add by hand" / "Edit": the form for one item.  Returns the item or $null.  A form that is not complete comes
-    # back with everything still in it and the reason in a pop-up.
+    # "Add by hand..." and a double-click on an item: the form for one item.  Returns the item or $null.  A form that
+    # is not complete comes back with everything still in it and the reason in a pop-up.
     param($Item)
     $ed = New-SoeItemEditorForm -Item $Item
     $dlg = $ed.Form
@@ -2567,7 +2574,8 @@ function New-HealthConsole {
     $toolbar = New-ConsoleToolbar -Tab $pageChecks
     $combo = New-GroupPicker -Toolbar $toolbar -OnChange { Update-HealthGrid; Update-HealthGpoPage }
     $script:Gui['HealthGroupCombo'] = $combo
-    # ONE button collects everything the Health checks, the SOE standard check and the Security console need.
+    # ONE button collects everything the Health checks and the SOE standard check need (the Security console's AUDIT
+    # collects what else it reads).
     $toolbar.Controls.Add((New-GuiButton -Text 'Check health (ticked or all)' -X 235 -Y 8 -W 190 -Colour 'LightSkyBlue' -ReadOnly -Tip 'Every Health collector on the ticked servers (all if none ticked)' -OnClick {
         Invoke-GuiAction -Name 'Health check' -ReadOnly -Action {
             $servers = @(Get-GridChecked -Grid $script:Gui['HealthGrid'])
@@ -2581,15 +2589,15 @@ function New-HealthConsole {
             Get-ServerProbes -ComputerName $servers -Probes (Get-SoeProbeList) | Out-Null
             Get-ServerGpo -ComputerName $servers | Out-Null
             Get-ServerDirectory -ComputerName $servers | Out-Null   # the domain controllers among them: dcdiag, replication, the domain (48-Directory.ps1)
-            Get-ServerRoles -ComputerName $servers | Out-Null       # SQL Server and Certificate Services, where a server has them (49-ServerRoles.ps1)
+            Get-ServerRoles -ComputerName $servers | Out-Null       # SQL Server, Certificate Services and DNS Server, where a server has them (49-ServerRoles.ps1)
         }
     }))
     $toolbar.Controls.Add((New-GuiButton -Text 'Tick all' -X 430 -Y 8 -W 70 -ReadOnly -OnClick { Set-GridChecks -Grid $script:Gui['HealthGrid'] -Checked $true }))
     $toolbar.Controls.Add((New-GuiButton -Text 'Untick all' -X 505 -Y 8 -W 70 -ReadOnly -OnClick { Set-GridChecks -Grid $script:Gui['HealthGrid'] -Checked $false }))
     $toolbar.Controls.Add((New-GuiButton -Text 'Report (HTML + CSV)' -X 580 -Y 8 -W 150 -ReadOnly -Tip 'Health checks and the SOE comparison of the servers shown' -OnClick {
-        Invoke-GuiAction -Name 'Health report' -ReadOnly -Action { Show-ReportDone -Report (Export-HealthReport) }
+        Invoke-GuiAction -Name 'Health report' -NoRepaint -ReadOnly -Action { Show-ReportDone -Report (Export-HealthReport) }
     }))
-    $toolbar.Controls.Add((New-GuiButton -Text 'Open reports folder' -X 735 -Y 8 -W 140 -ReadOnly -OnClick { Invoke-GuiAction -Name 'Open reports folder' -ReadOnly -Action { Open-ReportFolder } }))
+    $toolbar.Controls.Add((New-GuiButton -Text 'Open reports folder' -X 735 -Y 8 -W 140 -ReadOnly -OnClick { Invoke-GuiAction -Name 'Open reports folder' -NoRepaint -ReadOnly -Action { Open-ReportFolder } }))
     $toolbar.Controls.Add((New-GuiButton -Text 'Assign SOE standard...' -X 885 -Y 8 -W 150 -Tip 'Which SOE standard each server is compared with' -OnClick {
         Invoke-GuiAction -Name 'Assign SOE standard' -Action {
             if (-not (Test-GuiDialogAllowed 'The assignment dialog')) { return }
@@ -2598,12 +2606,12 @@ function New-HealthConsole {
     }))
     # what runs on the ticked servers by itself (31-Health-Scripts.ps1): the tasks, the scripts, what to look at - then the report.
     # The one plum button of the window, in bold: an audit that walks the servers' disks and writes its own report, not one
-    # more health check - it is told apart from Check health at a glance (owner's ask 2026-11-19)
+    # more health check - it is told apart from Check health at a glance
     $scriptsBtn = New-GuiButton -Text 'Scripts and tasks audit (ticked)' -X 1040 -Y 8 -W 225 -Colour 'Plum' -ReadOnly -Tip 'Read-only audit of what runs by itself on the ticked servers' -OnClick {
         Invoke-GuiAction -Name 'Scripts and tasks audit' -ReadOnly -Action {
             $servers = @(Get-GridChecked -Grid $script:Gui['HealthGrid'])
             if ($servers.Count -eq 0) { Show-GuiNotice 'Tick the servers to scan: the scan walks their disks for scripts (the folders and the time budget are on the Settings tab, Health).'; return }
-            # a fresh scan at every press (owner's decision 2026-11-09: the data is worth it and the budget bounds it); the
+            # a fresh scan at every press (the time budget bounds it); the
             # earlier scan stays on the server's Health page meanwhile, and a failed rescan keeps it, marked, for the report
             $scanned = @(Get-ServerScripts -ComputerName $servers)
             # no report over nothing: a server that refused, timed out or is marked winrm: no says so here, with the reason
@@ -2618,7 +2626,7 @@ function New-HealthConsole {
     }
     $scriptsBtn.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
     $toolbar.Controls.Add($scriptsBtn)
-    # what the row colours and the SOE column mean: on hover over the row count, not as a paragraph under the page
+    # what the row colour means: on hover over the row count, not as a paragraph under the page
     $script:Gui['Tips'].SetToolTip($count, 'Row colour = the worst check; double-click a server for every check')
     $hSplit.BringToFront()
 
@@ -2695,8 +2703,9 @@ function New-HealthConsole {
     $soeCombo.Add_SelectedIndexChanged({ Select-SoeStandard -Name ([string]$this.SelectedItem) })
     $soeBar.Controls.Add($sl); $soeBar.Controls.Add($soeCombo)
     $script:Gui['SoeCombo'] = $soeCombo
-    # Every SOE button runs through Invoke-GuiAction -ReadOnly (errors land in the log, the consoles repaint) and
-    # asks Test-GuiDialogAllowed before opening a dialog, so nothing here can stall an install running alongside.
+    # Every SOE button but "Assign to servers..." (it writes the group files) runs through Invoke-GuiAction -ReadOnly
+    # (errors land in the log, the consoles repaint), and each asks Test-GuiDialogAllowed before opening a dialog, so
+    # nothing here can stall an install running alongside.
     $soeBar.Controls.Add((New-GuiButton -Text 'New' -X 300 -Y 4 -W 60 -H 32 -ReadOnly -OnClick {
         Invoke-GuiAction -Name 'New SOE standard' -ReadOnly -Action {
             if (-not (Test-GuiDialogAllowed 'The new-standard dialog')) { return }

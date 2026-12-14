@@ -19,7 +19,8 @@
     #  Fields
     #    Id            the package's name in the tool, unique, any text:
     #                  its grid column, and its folder on the servers
-    #                  (C:\PatchStaging\software\<Id, spaces as _>)
+    #                  (C:\WinRMToolkit\software\<Id>, with anything
+    #                  but letters, digits, . - _ turned into _)
     #    Folder        optional: its folder under software\ on this PC -
     #                  any name, spaces and sub-folders (Vendor\Product)
     #                  allowed; without it the folder is the Id
@@ -39,16 +40,19 @@
     #    Modes         any of 'Install' (not installed yet), 'Update'
     #                  (installed, older version), 'Uninstall'.  Without
     #                  'Uninstall' the product is protected: UNINSTALL
-    #                  never removes it (right for VMware Tools only)
+    #                  never removes it (right for a product that must
+    #                  stay, such as VMware Tools)
     #    Requires      optional: Win32_ComputerSystem.Manufacturer must
     #                  match (-like), e.g. 'VMware*' = VMware VMs only
     #    Signers       the O= of the Authenticode signer must START with
     #                  one of these ('VMware' covers "VMware, Inc.");
     #                  checked here and again on the server
-    #    AllowUnsigned optional, $true only for an internal MSI with no
-    #                  signature (the SHA256 is still enforced)
+    #    AllowUnsigned optional, $true only for an MSI that carries no
+    #                  signature: an internal one, or a product whose
+    #                  author signs nothing, such as 7-Zip (the SHA256
+    #                  is still enforced)
     #    {log} in the arguments becomes the installer log path on the
-    #    server (C:\PatchStaging\software\sw-<run>-<n>.log); {file} (exe
+    #    server (C:\WinRMToolkit\software\sw-<run>-<n>.log); {file} (exe
     #    arguments only) becomes the staged installer's own path.
     #
     #  Success: exit 0, 3010 (reboot required - suppressed, reboot with

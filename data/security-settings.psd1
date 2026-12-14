@@ -20,8 +20,9 @@
     #  there.  Mark Unset = 'Fail' only where Microsoft documents the default.
     #  ExpectedAt = @{ S = ...; TS = ... } (optional) replaces Expected at that classification (NC / OS / P / S / TS,
     #  the Security profile), e.g. the password length the ISM asks for on SECRET and TOP SECRET systems.
-    #  ML = the Essential Eight maturity level the check evidences = the lowest ML among the ISM controls it cites
-    #  (0 = none of them is an Essential Eight control).
+    #  ML = the Essential Eight maturity level the check evidences = the lowest level among the controls it cites, as
+    #  data\essential-eight.psd1 holds them (0 = none of them is an Essential Eight control).  Shown in the Essential
+    #  Eight view of the console.
     #  Expected values follow ASD's Windows hardening guidance and the Microsoft security baseline;
     #  tune them with the Security console's tailoring, not by weakening this file silently.
     # =================================================================

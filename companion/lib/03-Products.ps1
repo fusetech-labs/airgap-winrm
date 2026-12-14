@@ -5,12 +5,13 @@
 # ---------------------------------------------------------------------
 #  data\products.psd1 names every product: where it comes from (Source),
 #  where it goes in the library (PatchType or Folder) and who must have
-#  signed it (Signers).  settings\environment.json holds the site's
-#  parameters (the first box of the Settings tab): the Windows builds in
-#  use, the .NET lines, the ESXi line and the VMware Tools rule - and the
-#  Products tab's ticks and links.  The two together make
+#  signed it (Signers; Unsigned where the vendor signs nothing and the
+#  published SHA256 stands alone).  settings\environment.json holds the
+#  site's parameters (the first box of the Settings tab): the Windows
+#  builds in use, the .NET lines, the ESXi line and the VMware Tools rule
+#  - and the Products tab's ticks and links.  The two together make
 #  the TARGETS: one row of the Library grid per product per thing it is
-#  for (a Windows build, a .NET line set, an ESXi line, or "any").
+#  for (a Windows build, an ESXi line, or "any").
 #  Nothing here goes online: the sources are in lib\05-Sources.ps1.
 # =====================================================================
 
@@ -126,7 +127,7 @@ function Import-Environment {
     $script:Environment = $env
     if ($script:EnvironmentInfo.Exists -and $script:EnvironmentInfo.Problems.Count -eq 0) { Write-PatchLog ("Environment: {0} (saved {1} by {2}) - {3}" -f $path, $script:EnvironmentInfo.Saved, $script:EnvironmentInfo.SavedBy, (Get-EnvironmentText)) 'INFO' }
     else { Write-PatchLog ("Environment: the defaults - {0}. Set what this site runs on the Settings tab before the first download." -f (Get-EnvironmentText)) 'WARN' }
-    $script:Candidates = @{}; $script:Checked = @{}; $script:Results = @{}
+    $script:Candidates = @{}; $script:Checked = @{}; $script:Results = @{}; $script:CatalogMonth = @{}
     return $env
 }
 
@@ -151,7 +152,7 @@ function Save-Environment {
     foreach ($k in $new.Keys) { $a = Get-EnvironmentValueText $script:Environment[$k]; $b = Get-EnvironmentValueText $new[$k]; if ($a -cne $b) { $changes += ('{0}: {1}  ->  {2}' -f $k, $(if ($a) { $a } else { '(none)' }), $(if ($b) { $b } else { '(none)' })) } }
     $script:Environment = $new
     $script:EnvironmentInfo = [pscustomobject]@{ Path = $path; Exists = $true; Saved = $when; SavedBy = $who; Problems = @() }
-    $script:Candidates = @{}; $script:Checked = @{}; $script:Results = @{}   # what fits may have changed: every row is "Not checked" again
+    $script:Candidates = @{}; $script:Checked = @{}; $script:Results = @{}; $script:CatalogMonth = @{}   # what fits may have changed: every row is "Not checked" again
     if ($changes.Count -eq 0) { Write-PatchLog "Environment saved by $who ($path) - nothing changed" 'INFO' }
     else { Write-PatchLog ("ENVIRONMENT CHANGED by {0} ({1}):" -f $who, $path) 'OK'; foreach ($c in $changes) { Write-PatchLog ('   ' + $c) 'INFO' } }
     return $changes
@@ -204,12 +205,13 @@ function Get-Products {
     $seen = @{}
     foreach ($p in @($d.Products)) {
         if (-not $p) { continue }
-        $o = [ordered]@{ Id = ''; Name = ''; Kind = 'software'; Source = ''; Enabled = $true; PatchType = ''; Folder = ''; FilePattern = ''; Query = ''; TitleMatch = ''; Classification = 'Security Updates'; Exclude = 'Preview|Dynamic Update'; Monthly = $false; Lines = $false; Builds = @(); Url = ''; IndexUrl = ''; LinkRegex = ''; FileUrl = ''; FilePage = ''; FilePageRegex = ''; ChecksumUrl = ''; ChecksumRegex = ''; Channel = ''; ManualPage = ''; LinkPattern = ''; LinkExample = ''; VersionFrom = 'name'; VersionRegex = ''; Signers = @(); Rule = ''; ReleaseNotes = ''; Note = '' }
+        $o = [ordered]@{ Id = ''; Name = ''; Kind = 'software'; Source = ''; Enabled = $true; PatchType = ''; Folder = ''; FilePattern = ''; Query = ''; TitleMatch = ''; Classification = 'Security Updates'; Exclude = 'Preview|Dynamic Update'; Monthly = $false; Ratings = $false; Lines = $false; Builds = @(); Url = ''; IndexUrl = ''; LinkRegex = ''; FileUrl = ''; FileName = ''; FilePage = ''; FilePageRegex = ''; ChecksumUrl = ''; ChecksumRegex = ''; Channel = ''; ManualPage = ''; LinkPattern = ''; LinkExample = ''; VersionFrom = 'name'; VersionRegex = ''; Signers = @(); Unsigned = $false; Rule = ''; ReleaseNotes = ''; Note = '' }
         foreach ($k in @($o.Keys)) { if ($p.ContainsKey($k) -and $null -ne $p[$k]) { $o[$k] = $p[$k] } }
         $o.Signers = @($o.Signers | ForEach-Object { [string]$_ } | Where-Object { $_ })
         $o.Builds = @($o.Builds | ForEach-Object { [int]$_ } | Where-Object { $_ -gt 0 })   # catalog: only these Windows builds (empty = every build of the environment)
         $o.Classification = @($o.Classification | ForEach-Object { [string]$_ } | Where-Object { $_ })   # catalog: one classification or several (any of them counts)
         $o.Monthly = [bool]$o.Monthly
+        $o.Ratings = [bool]$o.Ratings
         $problem = ''
         if (-not $o.Id) { $problem = 'a product without an Id' }
         elseif ($seen.ContainsKey($o.Id.ToLower())) { $problem = "product '$($o.Id)' is listed twice" }
@@ -220,9 +222,15 @@ function Get-Products {
         elseif ($o.Source -eq 'url' -and -not $o.Url) { $problem = "product '$($o.Id)': a url product needs Url" }
         elseif ($o.Source -eq 'index' -and (-not $o.IndexUrl -or -not $o.LinkRegex)) { $problem = "product '$($o.Id)': an index product needs IndexUrl and LinkRegex" }
         elseif ($o.FilePage -and -not $o.FilePageRegex) { $problem = "product '$($o.Id)': FilePage needs FilePageRegex (the link on that page, group 'file')" }
+        # FileName: the name a file is kept under where its link names every version alike - without {version} two versions would share one name
+        elseif ($o.FileName -and ($o.Source -ne 'index' -or ([string]$o.FileName) -notmatch '\{version\}' -or ([string]$o.FileName) -match '[\\/:*?"<>|]')) { $problem = "product '$($o.Id)': FileName is for an index product - a plain file name with {version} in it (is '$($o.FileName)')" }
         elseif ($o.Source -eq 'manual' -and $o.ManualPage -and $o.ManualPage -notmatch '^https://') { $problem = "product '$($o.Id)': ManualPage must be an https:// address" }
         elseif ($o.ReleaseNotes -and $o.ReleaseNotes -notmatch '^https://') { $problem = "product '$($o.Id)': ReleaseNotes must be an https:// address" }
-        elseif ($o.Signers.Count -eq 0) { $problem = "product '$($o.Id)': Signers must name who signs its files" }
+        # Unsigned: a real true or false only ('false' in quotes would read as true and switch the signer check off)
+        elseif ($o.Unsigned -isnot [bool]) { $problem = "product '$($o.Id)': Unsigned must be `$true or `$false, without quotes (is '$($o.Unsigned)')" }
+        elseif ($o.Signers.Count -eq 0 -and -not $o.Unsigned) { $problem = "product '$($o.Id)': Signers must name who signs its files" }
+        # a file its vendor does not sign is kept on the published SHA256 alone: the product must say where that is
+        elseif ($o.Unsigned -and ($o.Source -notin 'index', 'manual' -or -not $o.ChecksumUrl)) { $problem = "product '$($o.Id)': Unsigned needs a published SHA256 - Source index or manual, with ChecksumUrl" }
         elseif ($o.Folder -and ($o.Folder -match '[<>:"|?*]' -or $o.Folder -match '(^|\\)(\.\.|_info|_incoming)(\\|$)')) { $problem = "product '$($o.Id)': Folder '$($o.Folder)' is not a folder name the library allows" }
         if ($problem) { if (-not $script:ProductProblems) { $script:ProductProblems = @{} }; if (-not $script:ProductProblems[$problem]) { $script:ProductProblems[$problem] = $true; Write-PatchLog "products.psd1: $problem - skipped" 'WARN' }; continue }
         $seen[$o.Id.ToLower()] = $true
@@ -273,8 +281,9 @@ function Get-ReleaseNotesUrl {
 #  The targets: product x what it is for.  Key = "<Id>|<target>".
 # ---------------------------------------------------------------------
 function Get-ProductTargets {
-    # One target per thing a product is fetched for, from the environment: a Windows build (os products), the ESXi
-    # line (VMware Tools), or "any" (a fixed link).  A product whose target the environment does not name has none.
+    # One target per thing a product is fetched for, from the environment: a Windows build (catalog products; a .NET
+    # product carries its lines on that target), the ESXi line (VMware Tools), or "any" (a fixed link).  A product
+    # whose target the environment does not name has none.
     # Problem = why nothing can be fetched for a target; ByChoice marks the two that are the site's own decision (no
     # ESXi version, no .NET line), which a run does not count as a failure.
     param($Product)
@@ -358,7 +367,8 @@ function Test-DotNetLinesFit {
 
 function Get-VMwareToolsWanted {
     # From the environment and the version map (05-Sources: Get-VMwareToolsVersionMap): the version wanted, or the line.
-    # Returns @{ Mode = 'exact' | 'line' | 'latest'; Version = '12.5.4'; Line = '12.5'; Reason }.
+    # Returns @{ Mode = 'exact' | 'line' | 'latest' | 'none'; Version = '12.5.4'; Line = '12.5'; Reason }: 'none'
+    # where the map lists no such ESXi.
     param($Map)
     $e = $script:Environment
     if ($e.VMwareToolsRule -eq 'latest') { return @{ Mode = 'latest'; Version = ''; Line = ''; Reason = 'the rule is latest: the newest release there is' } }

@@ -29,6 +29,9 @@
 #  Changed here: three session variables, $script:StateWriteFails
 #  (CR21-11), $script:LogFileHeld (CR21-02) and $script:InstallNextSteps
 #  (CR21-29); a note at ToolVersion on how it has to stay (CR21-30).
+#  2026-12-15 (CR38, see CODE-REVIEW.md): RemoteStaging is C:\WinRMToolkit
+#  (it was C:\PatchStaging); RemoteStagingBefore keeps the earlier name for
+#  Remove-OldToolkitFolder and for the migration.
 #  ---------------------------------------------------------------------
 #  HUMAN REVIEW  (fill in by hand and keep it in the file)
 #  Reviewer   : __CF____________________________   Date : ___30-10-2026___________
@@ -46,7 +49,7 @@ $script:Config = @{
     ToolName       = 'Airgap WinRM Toolkit'     # banner, window title, reports
     # the version stays plain quoted text, in this file: the migration of an older copy reads it from the text of the
     # file, never runs it, and refuses a folder whose version is newer than its own or cannot be read (71-About-Migration)
-    ToolVersion    = '2.4'
+    ToolVersion    = '2.5'
     SourceUrl      = 'https://github.com/fusetech-labs/airgap-winrm'   # the About tab shows it to copy; the tool never opens it
     Author         = 'rumblecipher'                      # the About tab
     SupportEmail   = 'products@fusetech.com.au'          # the About tab shows it to copy; the tool sends no mail
@@ -60,7 +63,7 @@ $script:Config = @{
     ReportFolder   = Join-Path $script:RootFolder 'reports'   # HTML + CSV reports (git-ignored: host names)
     DataFolder     = Join-Path $script:RootFolder 'data'      # shipped catalogues (*.psd1), refreshed offline
     SoeFolder      = Join-Path $script:RootFolder 'soe'       # SOE standards (*.json), written by the tool
-    SecurityFolder = Join-Path $script:RootFolder 'security'  # profile.json + tailoring.json
+    SecurityFolder = Join-Path $script:RootFolder 'security'  # profile.json, tailoring.json, essentials-ratings.json, asset-discovery.json
     SoftwareFolder = Join-Path $script:RootFolder 'software'  # one sub-folder per package of data\software-packages.psd1 (installers)
     ChangeLogFolder = Join-Path $script:RootFolder 'changes'  # change-log.csv: the change record of every install, removal and reboot (git-ignored)
     StateFolder    = Join-Path $script:RootFolder 'state\servers'   # one <server>.xml per server: the last result of every collector (14-State.ps1; git-ignored: host names, accounts, findings)
@@ -68,6 +71,9 @@ $script:Config = @{
     LockFolder     = ''          # one file per server that is being updated: who holds it, from which window, what is still open; empty = locks\ beside the results folder (state\locks)
     MessageFolder  = ''          # a line one window wrote for another, for the seconds until that window has read it - then the file is deleted; empty = messages\ beside the results folder (state\messages)
     SettingsFile   = $(if ($script:SettingsFileOverride) { $script:SettingsFileOverride } else { Join-Path $script:RootFolder 'settings\settings.json' })   # what the Settings tab saved (git-ignored); $script:SettingsFileOverride, when set before this loads, wins
+    ApplicationsFile = ''        # 2.5: the applications the administrators named on the Networks tab, and the migration strategy recorded for each (92-Networks-Applications.ps1); empty = applications.json beside the settings file
+    PortalsFile    = ''          # 2.5: the links, support details and licences of the Shared Links tab (95-Console-SharedLinks.ps1); empty = portals.json beside the settings file.  No password or licence key is kept in it
+    TasksFile      = ''          # 2.5: what the scheduled tasks of Task Scheduler send, and where to (81-Commands-Tasks.ps1); empty = tasks.json beside the settings file
     DefaultSoeStandard = 'default'   # soe\default.json applies to every group without a "# soe: <name>" line in its file
 
     # ---- Patch types = sub-folders of patches\.  'install' = the tool installs them (MSU/CAB via DISM),
@@ -75,8 +81,8 @@ $script:Config = @{
     PatchTypes     = [ordered]@{ Windows = 'install'; DotNet = 'install'; SQL = 'report'; Exchange = 'report'; Other = 'report' }
 
     # ---- Console colours (tab header + banner) and the names shown for them (the key is used inside the tool) ----
-    ConsoleColours = @{ Patching = 'MidnightBlue'; Software = 'DarkCyan'; Health = 'DarkGreen'; Security = 'DarkRed'; Commands = 'Black';     Tour = 'DimGray'; Settings = 'DarkSlateGray'; About = 'SteelBlue' }
-    ConsoleText    = @{ Patching = 'Gold';         Software = 'White';    Health = 'White';     Security = 'Gold';    Commands = 'LimeGreen'; Tour = 'White';   Settings = 'White';         About = 'White' }
+    ConsoleColours = @{ Patching = 'MidnightBlue'; Software = 'DarkCyan'; Health = 'DarkGreen'; Security = 'DarkRed'; Networks = 'Indigo'; SharedLinks = 'SaddleBrown'; Commands = 'Black';     Tour = 'DimGray'; Settings = 'DarkSlateGray'; About = 'SteelBlue' }
+    ConsoleText    = @{ Patching = 'Gold';         Software = 'White';    Health = 'White';     Security = 'Gold';    Networks = 'White';     SharedLinks = 'White';   Commands = 'LimeGreen'; Tour = 'White';   Settings = 'White';         About = 'White' }
     ConsoleNames   = @{ Patching = 'O/S Patching'; Tour = 'Code Tour' }   # any console not listed is shown by its key
     BrandColour    = 'DodgerBlue'   # the Fusetech blue of the logo's F: the frame round the window, the window icon and the favicon of every HTML page
 
@@ -100,7 +106,7 @@ $script:Config = @{
     ChangeRequiredFields = @('Ref')   # what must be filled in before anything changes a server: Ref (the change reference), ApprovedBy, Window, Notes
     # per action: Required = a change record; Maintenance = a change record, or ticked as a maintenance activity that needs
     # no change; NotRecorded = no form and no change-log row (the running log still has every step)
-    ChangePolicy         = [ordered]@{ 'OS patch install' = 'Required'; 'OS patch stage' = 'NotRecorded'; 'Reboot' = 'Required'; 'Software install / update' = 'Required'; 'Software removal' = 'Required'; 'Software stage' = 'NotRecorded'; 'Trellix Agent services' = 'Maintenance'; 'Command (may change)' = 'Required' }
+    ChangePolicy         = [ordered]@{ 'OS patch install' = 'Required'; 'OS patch stage' = 'NotRecorded'; 'Reboot' = 'Required'; 'Software install / update' = 'Required'; 'Software removal' = 'Required'; 'Software stage' = 'NotRecorded'; 'Trellix Agent services' = 'Maintenance'; 'Command (may change)' = 'Required'; 'Scheduled task' = 'Required' }
 
     # ---- The running log (bottom of the window) and the log files ----
     LogShowCmd           = $true   # the window shows the command lines (CMD); the log file always has them
@@ -190,8 +196,19 @@ $script:Config = @{
                                  # (it shows as unreachable with that reason, the other servers carry on); never applied to an install
                                  # or to a command that may change a server.  Settings tab.
 
+    # ---- Networks and Shared Links (2.5) ----
+    NetworksKeepDays = 90               # a connection a server was seen with stays in its saved results this long after it was last seen (Settings tab)
+    NetworksMigration = $false          # the Migration view of the Networks tab: the facts an assessment of a move asks for, per application, and the strategy the
+                                         # administrators recorded for it.  Off = the view, its report section and its buttons are not there (Settings tab)
+    NetworksInsideRanges = @()          # public IPv4 ranges used inside this network, such as 198.51.100.0/24 (an address alone is a range of one): the Networks
+                                         # tab treats them as the private ranges - DNS names their addresses, Find hosts may ask their hosts whether they are online (Settings tab)
+    NetworksMaxRules = 600              # of a server's firewall rules in force at most this many are kept (those that can apply to a port that listens there)
+    NetworksMaxPeers = 300              # of a server's open connections at most this many rows each way are kept per reading; the callers past it are one row per port
+    PortalLicenceWarnDays = 60           # Shared Links tab: a licence or support contract that ends within this many days is shown as about to end (Settings tab)
+
     # ---- Remote staging (on the target server) ----
-    RemoteStaging  = 'C:\PatchStaging'   # patch files are copied here before install
+    RemoteStaging  = 'C:\WinRMToolkit'   # the toolkit's folder on a server: update files and installers are copied here, its records are kept here
+    RemoteStagingBefore = 'C:\PatchStaging'   # that folder as versions before 2.5 named it: Remove-OldToolkitFolder (Commands tab) gives it up
     CleanupStaging = $true               # delete the copied file after a successful install
     ProgressEverySec = 45                # while DISM runs, read CBS.log progress this often (one summary line)
     ProgressDetailEveryMin = 5           # ... and one line PER SERVER this often (always, when 3 servers or fewer)
@@ -200,12 +217,13 @@ $script:Config = @{
     RebootCheckAfterSec = 20             # after a reboot sent from here: the first look for WinRM on the server this long after the request (the restart begins 10 s after it)
     RebootCheckEverySec = 10             # ... then a look this often; when the server is back, the console's own check runs by itself
     RebootWatchMin = 30                  # ... for at most this long, then a line in the log and the row waits for a check by hand; 0 = no watch after a reboot
+    RebootGraceSec = 60                  # 2.5: someone is logged on to a server about to restart and the operator chose to message them - the restart begins this long after the message
     ShareSessions  = $true               # 2.4: this window is listed for the other windows on this toolkit folder, shows them, honours their update locks and takes
                                          # in the results they write (15-Sessions.ps1); off = a window by itself, as before
     SessionMessages = $true              # the administrators who have this toolkit folder open can write each other a line (the page behind the session mark). A line is kept
                                          # in the memory of each window only and is gone when the window closes: never in the log, never saved. Off = this window neither sends nor gets any
                                          # (the box on the Settings tab)
-    SessionReadSeconds = 3               # how often the shared session folder is looked at (three folder times; files are read only when they changed)
+    SessionReadSeconds = 3               # how often the shared session folder is looked at (files are read only when they changed)
     SessionBeatSeconds = 10              # how often this window rewrites its heartbeat
     SessionIdleMinutes = 5               # a window not in front for this long shows as idle
 
@@ -214,7 +232,7 @@ $script:Config = @{
     WarnFreeGB     = 10          # show a warning colour below this
     TreatPendingFileRenameAsReboot = $false  # PendingFileRenameOperations is noisy; off by default
     RequireSolidcoreUpdateMode = $true   # Trellix Solidcore on a server must say Update (or Disabled) now AND on reboot, else installs and reboots are blocked
-    StopTrellixAgentForInstall = $false   # the box on the O/S Patching and Software tabs starts unticked (owner's choice 2026-11-06; tick it where the agent blocks installs); ticked, the two Trellix Agent services (masvc, macmnsvc) are set to
+    StopTrellixAgentForInstall = $false   # the box on the O/S Patching and Software tabs starts unticked (tick it where the agent blocks installs); ticked, the two Trellix Agent services (masvc, macmnsvc) are set to
                                          # Disabled and stopped on each server before an install (the field test found the install only completes without them);
                                          # "Start Trellix Agent (ticked)" sets them to Automatic and starts them again after the reboot
     TrellixInUse = $true                 # Trellix runs on these servers: the Solidcore and Trellix Agent columns, the agent boxes and buttons, the agent
@@ -230,7 +248,8 @@ $script:Config = @{
     #  Not on the Settings tab (changed here by hand only): the integrity guards below, the WinRM port and
     #  timeouts, the folders, the query windows and intervals (LogonFailWindowHours, MaxEvents, SoftwarePollSec,
     #  ProgressEverySec, ProgressDetailEveryMin, MaxRsopSettings, AnalysisHoursBack, RebootCheckAfterSec, RebootCheckEverySec,
-    #  RebootWatchMin), DefaultSoeStandard and the fleet caps above.
+    #  RebootWatchMin, RebootGraceSec, NetworksMaxRules, NetworksMaxPeers, SessionReadSeconds, SessionBeatSeconds,
+    #  SessionIdleMinutes), DefaultSoeStandard and the fleet caps above (MaxLogBoxChars is on the tab).
     # =================================================================
     RequireValidSignature  = $true    # a patch must be Authenticode-signed by Microsoft (checked here AND on the server)
     AllowUnknownTargetBuild = $false  # a file whose target build cannot be read is blocked (cannot tell 2019 from 2022)
@@ -238,7 +257,6 @@ $script:Config = @{
 
 # ---- Shared runtime state (filled in while the tool runs) ----
 $script:Operator     = "$env:USERDOMAIN\$env:USERNAME"   # who is running the tool - goes into every audit line
-$script:Credential   = $null   # PSCredential entered by the operator (kept in memory only, cleared when the GUI closes)
 $script:Results      = @{}     # collector name -> hashtable (server name -> last result object).  See Invoke-Collector.
 $script:Results['Status'] = @{}
 $script:ServerStatus = $script:Results['Status']   # the O/S Patching console's view of the Status collector (same hashtable)

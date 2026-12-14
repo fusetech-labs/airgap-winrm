@@ -29,8 +29,9 @@
 #    another window             the New window button left of the mark, and the offer made when something has to
 #                               wait for a running action: a second window of the toolkit for the same person,
 #                               started the way this one was (Start-ToolkitWindow).  It never elevates.
-#  One timer does the looking (Invoke-SessionTick): it looks at the time of three folders, and reads a file only
-#  when its time changed; the messages folder is listed, and a file there is read only when it is for this window.
+#  One timer does the looking (Invoke-SessionTick): it lists the sessions and the locks folder and reads a file only
+#  when its time changed, looks at the time of the results folder, and lists the messages folder - a file there is
+#  read only when it is for this window.
 # ---------------------------------------------------------------------
 #  REVIEW RECORD  -  15-Sessions.ps1
 #  New 2026-12-03 (version 2.4: administrators in the field run several windows, and several of them at once).
@@ -120,8 +121,10 @@ function Test-SessionAlive {
 #  This window's own entry
 # ---------------------------------------------------------------------
 function Start-ToolkitSession {
-    # Lists this window in state\sessions\.  $true when it is listed; $false (and one line in the log) when the Settings
-    # box is off, on a spoke, or when the folder cannot be written - the window then works as before 2.4, by itself.
+    # Lists this window in state\sessions\.  $true when sessions are shared - also for a window that could not write
+    # its entry (NOT LISTED: it still reads the others and their locks; one line in the log).  $false when the
+    # Settings box is off or on a spoke (nothing is logged), or when the folder cannot be made or read (one line in
+    # the log): the window then works by itself.
     param([string]$Folder = '', [string]$LockFolder = '')
     if ($Folder) { $script:Config.SessionFolder = $Folder }
     if ($LockFolder) { $script:Config.LockFolder = $LockFolder }
@@ -360,7 +363,7 @@ function Request-ServerLock {
     $utf8 = New-Object System.Text.UTF8Encoding($false)
     for ($try = 0; $try -lt 4; $try++) {
         $have = $null
-        $there = [System.IO.File]::Exists($path)   # one look decides how the file is written below: a second look let two windows both get the lock
+        $there = [System.IO.File]::Exists($path)   # one look decides how the file is written below: a second look would let two windows both get the lock
         if ($there) { $have = Read-SessionJson -Path $path; if (-not $have) { Start-Sleep -Milliseconds 40; $have = Read-SessionJson -Path $path } }
         if (-not $have) {
             if ($there -and $try -lt 3) { continue }   # there, and not readable yet: look again
@@ -480,7 +483,7 @@ function Complete-ServerLocks {
     param([string[]]$Servers, [switch]$Release, [string[]]$Changed)
     $se = $script:Session
     if (-not $se -or $se.ReadOnly) { return }
-    $told = ($Release -or $PSBoundParameters.ContainsKey('Changed'))   # the caller says which servers the action touched (neither: every server counts, as before)
+    $told = ($Release -or $PSBoundParameters.ContainsKey('Changed'))   # the caller says which servers the action touched (neither: every server counts)
     $touched = @{}; if (-not $Release) { foreach ($c in @($Changed)) { if ($c) { $touched[(Get-ServerLockKey $c)] = $true } } }
     foreach ($s in @(Get-UniqueNames @($Servers))) {
         $path = Get-ServerLockPath -Server $s
@@ -503,7 +506,8 @@ function Complete-ServerLocks {
 function Update-ServerLocksFromStatus {
     # A lock that outlived its action is lifted when the server has nothing open any more: the install run is recorded
     # and no reboot is pending - the server has rebooted.  Any window may see that, from a status read after the lock was
-    # last written; the lock of a window that is in the middle of an action is left alone.  $true when one was lifted.
+    # last written; the lock of a window that is in the middle of an action is left alone.  $true when one was lifted
+    # or rewritten with what is still open.
     $se = $script:Session
     if (-not $se -or $se.ReadOnly -or $se.Locks.Count -eq 0) { return $false }   # a window that cannot write lifts nothing: the others do
     $lifted = $false
@@ -647,8 +651,8 @@ function Update-SessionMarks {
 
 function Update-LockCells {
     # The In use cell of every row of the two update grids, rewritten in place - no repaint, so it also happens in the
-    # middle of an action: the window that took a lock shows it at once, not when its action has ended (owner 2026-12-03:
-    # the other window showed "in use" and the one that had started PATCH IT! did not).
+    # middle of an action: the window that took a lock shows it at once, as the other windows do, not when its action
+    # has ended.
     if (-not $script:Session) { return }
     foreach ($name in 'ServerList', 'SoftwareServerGrid') {
         $grid = $script:Gui[$name]
@@ -895,7 +899,7 @@ function Confirm-ToolkitWindowStarted {
 }
 
 function Show-BusyOffer {
-    # Something has to wait for the action that runs.  It is said in the log, as before 2.4, and in a small window that
+    # Something has to wait for the action that runs.  It is said in the log, and in a small window that
     # offers another window of the toolkit to go on working in.  The small window is NOT modal - a modal one would
     # hold the running action up until it was closed (Test-GuiDialogAllowed) - there is one at a time, and it goes by
     # itself when the action ends (Invoke-GuiAction).  Nothing is shown before the toolkit's window is on screen.
@@ -1276,8 +1280,9 @@ function Import-OtherSessionResults {
 }
 
 function Invoke-SessionTick {
-    # One look, every SessionReadSeconds: cheap when nothing changed (three folder times, and the list of the messages
-    # folder), and a repaint of the console on screen only when another window changed something this one shows.
+    # One look, every SessionReadSeconds: cheap when nothing changed (the lists of the sessions, locks and messages
+    # folders, the time of the results folder), and a repaint of the console on screen only when another window
+    # changed something this one shows.
     $se = $script:Session
     if (-not $se) { return }
     try {

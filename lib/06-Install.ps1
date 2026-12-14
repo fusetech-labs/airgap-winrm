@@ -3,16 +3,17 @@
 #  Airgap WinRM Toolkit  -  Copyright Fusetech
 #  SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # ---------------------------------------------------------------------
-#  The flow (see Install-PatchOnServers at the bottom):
+#  The flow (see Install-PatchOnServers, further down):
 #    1. Fresh status check of the chosen servers (never trust old data)
 #    2. Build a plan: which KB goes to which server, and why not
 #    3. Show the plan                          -> OK / Cancel
 #   3b. The change record (11-ChangeLog.ps1)   -> Cancel = abort
-#    4. SAFETY POP-UP 1: VMware snapshot taken? -> No = abort
-#    5. SAFETY POP-UP 2: Trellix Solidcore in Update Mode? -> No = abort
+#  4+5. The pre-action confirmations of the Settings tab, one pop-up each
+#       (by default: VMware snapshot taken?  Trellix Solidcore in Update
+#       Mode?)                                 -> No = abort
 #    6. Status check AGAIN (the pop-ups may have been open for a while);
 #       the Trellix Agent services set to Disabled and stopped on each server (the box on the tab);
-#       then per server: PSSession, locked-down C:\PatchStaging, slice copy
+#       then per server: PSSession, locked-down C:\WinRMToolkit, slice copy
 #    7. Hand the install to each server as a one-shot SYSTEM task (it outlives this session); flag the run
 #    8. Watch while Auto-check is ticked (GUI stays alive, progress at every check), record each result;
 #       untick / 'Let the servers go' / the timeout leave the rest to a later status check
@@ -20,13 +21,13 @@
 #
 #  WHY DISM AND NOT WUSA?  wusa.exe refuses to run inside a remote
 #  (WinRM) session - it fails with "access denied"/exit code 5.  DISM is
-#  happy to run remotely, so we unpack the .msu with expand.exe and feed
-#  the .cab inside it to  dism /Online /Add-Package.
+#  happy to run remotely, so the .msu is unpacked with expand.exe and
+#  the .cab inside it goes to  dism /Online /Add-Package.
 #
 #  RULE FOR EVERY POP-UP IN THIS FILE: a MessageBox RETURNS a value.  If
 #  that value is not captured it leaks into the function's output and a
 #  "return $false" silently becomes "@('OK', $false)" = true.  So every
-#  pop-up whose answer we do not need is written as  $null = Show-...
+#  pop-up whose answer is not needed is written as  $null = Show-...
 # =====================================================================
 
 # ---------------------------------------------------------------------
@@ -54,6 +55,13 @@
 #  (Get-InstallNextSteps), and "waits for the next run" where the notice
 #  said "waits for the reboot"; CR21-31 the progress line of a watch that
 #  was taken up again counts the minutes of the run, not its own.
+#  Full code review of version 2.5, 2026-12-11 (CR22, see CODE-REVIEW.md).
+#  Changed here: CR22-08 the people logged on are told of a restart once
+#  Windows has scheduled it, never before (RemoteRebootScript).
+#  Full code review of version 2.5, 2026-12-14 (CR36, see CODE-REVIEW.md).
+#  Changed here: CR36-01 a reboot keeps the record of the status checks of
+#  the servers whose status it takes out of the table
+#  (Restart-PatchedServers, Set-StatusVerifiedKept).
 #  ---------------------------------------------------------------------
 #  HUMAN REVIEW  (fill in by hand and keep it in the file)
 #  Reviewer   : ____CF__________________________   Date : ___30-10-2026___________
@@ -89,7 +97,7 @@ $script:RemoteStagingScript = {
         & $checkFolder $Staging    # again after creating it: someone may have created it in between
     }
     # A fresh, protected DACL with exactly two entries - SYSTEM and Administrators, full control, inherited by every file
-    # and sub-folder.  (icacls /grant:r kept any other explicit entry, so a leftover "Everyone: Modify" survived.)
+    # and sub-folder.  (icacls /grant:r keeps any other explicit entry: a leftover "Everyone: Modify" would survive.)
     $admins = New-Object System.Security.Principal.SecurityIdentifier 'S-1-5-32-544'
     $system = New-Object System.Security.Principal.SecurityIdentifier 'S-1-5-18'
     $acl = New-Object System.Security.AccessControl.DirectorySecurity
@@ -113,16 +121,16 @@ $script:RemoteStagingScript = {
 #  RUNS ON THE TARGET SERVER.  Installs each staged file in turn and
 #  returns one result object per file.  Self contained on purpose.
 #  Guards, in order: nothing else servicing the box, no pending reboot,
-#  the staged file still has the hash we copied, the file is Microsoft
+#  the staged file still has the hash of the copy, the file is Microsoft
 #  signed.  Only then expand + DISM.
 # ---------------------------------------------------------------------
 $script:RemoteInstallScript = {
     param([string[]]$RemoteFiles, [string[]]$ExpectedHashes, [bool]$Cleanup, [bool]$RequireSignature, [string]$Operator, [string]$ChangeText = '', [string]$RunStamp = '')
     $results = @()
 
-    # Guards 1 and 2 run ONCE, before the first file.  The first package of a run (the .NET cumulative update, say)
-    # may itself set RebootPending (exit 3010) and keep TiWorker busy for a while; DISM takes the next package of the
-    # same run before that reboot without trouble.  Checked per file, the second file - usually the LCU - was refused.
+    # Guards 1 and 2 run ONCE, before the first file.  A run carries one update file per server
+    # (Limit-PlanToOnePatch), and the packages inside it are not checked one by one: the first may itself set
+    # RebootPending (exit 3010) and keep TiWorker busy for a while.
     $preflight = ''
     try {
         # --- Guard 1: is something else servicing this box right now?  dism/wusa = yes; TiWorker only
@@ -225,7 +233,7 @@ $script:RemoteInstallScript = {
                 $packages = @($file)
             }
 
-            # Step B: DISM installs each package in turn.  /NoRestart = we decide when to reboot.
+            # Step B: DISM installs each package in turn.  /NoRestart = the operator decides when to reboot.
             $applied = 0   # packages DISM accepted (0 or 3010): only those are "earlier packages went in" when a later one fails
             foreach ($pkg in $packages) {
                 $pkgName = Split-Path -Path $pkg -Leaf
@@ -411,7 +419,7 @@ $script:RemoteRunStateScript = {
 
 function New-InstallTaskScript {
     # The text of the install script a server runs as a one-shot SYSTEM task: this run's arguments as literals, the
-    # body of RemoteInstallScript (the same guards and DISM calls the session-bound install used), and the run marker's
+    # body of RemoteInstallScript (the guards and the DISM calls), and the run marker's
     # Started / Finished lines around it.  Built here, in one place, as text that can be read and parsed before it is sent.
     param([string[]]$RemoteFiles, [string[]]$ExpectedHashes, [bool]$Cleanup, [bool]$RequireSignature, [string]$Operator, [string]$ChangeText, [string]$RunStamp, [string]$RunPath)
     # PowerShell also ends a single-quoted string at the typographic quotes (an "Approved by: J O'Brien" pasted from Outlook):
@@ -439,7 +447,7 @@ function New-InstallTaskScript {
 }
 
 function Write-ProgressSummary {
-    # The formatting half, separated so it can be tested without servers.
+    # Writes the progress lines for the rows it is handed; it asks no server itself.
     param([object[]]$Rows, [int]$ElapsedSec, [switch]$Detail)
     if (-not $Rows -or $Rows.Count -eq 0) { return }
     $min = [int]($ElapsedSec / 60)
@@ -570,7 +578,7 @@ function Confirm-SafetyChecks {
 function New-PatchPlan {
     # One row per (server, patch) with Go = $true/$false and the reason.  The decision itself
     # lives in Get-PatchVerdict (04-Patches.ps1) so the grid and the plan can never disagree.
-    # Only the first ready file per server goes; the rest wait for the next run - always (a setting until 2.3).
+    # Only the first ready file per server goes; the rest wait for the next run - always.
     param([string[]]$ComputerName, [object[]]$Patches)
     # the order one-update-per-run takes them in: Windows before .NET (the list itself is by sub-folder, DotNet first), and
     # among the Windows files by what the package IS (Kind, read from the manifest inside): a separate servicing stack
@@ -621,8 +629,8 @@ function Get-CumulativeFirstWarnings {
 }
 
 function Limit-PlanToOnePatch {
-    # One update per server per run, always (a Settings box until 2.3; the owner took the box away for 2.4: an update
-    # started before the last one's reboot is how updates were lost in the field).
+    # One update per server per run, always - not a choice: an update started before the last one's reboot is how
+    # updates are lost.
     # The first package of a run that returns 3010 leaves a reboot pending; in the
     # field (October 2026, Trellix Solidcore on the servers) the second package then failed and the first was rolled
     # back at the reboot.  So the first ready file per server (New-PatchPlan's order: a separate servicing stack update,
@@ -674,7 +682,7 @@ function Read-InstallFlagFile {
     # settings\patch-runs.json as a table.  No file: an empty table.  $null: the file is there and another window holds
     # it this instant - it is written through one handle that no other window can open meanwhile (Save-InstallFlags), so
     # half a file is never read; the caller keeps what it knows and looks again.  A file that is not JSON is said in the
-    # log and counts as empty, as before.
+    # log and counts as empty.
     param([int]$Tries = 1)
     $path = Get-InstallFlagPath
     for ($try = 1; $try -le $Tries; $try++) {
@@ -855,27 +863,41 @@ function Get-InstallRunState {
         }
         $names = @($names | Where-Object { -not (Test-ThisComputer -Name $_) })
         if ($names.Count -eq 0) { return $out }
-        $conn = Get-ConnectionArgs
-        $job = Invoke-Command -ComputerName $names @conn -ScriptBlock $script:RemoteRunStateScript -ArgumentList $script:Config.RemoteStaging, $stamps -AsJob -ErrorAction Stop
-        Wait-PatcherJob -Job $job -Activity 'Checking the installs' -TimeoutSec (60 * [math]::Max(1, [math]::Ceiling($names.Count / 32.0)))
-        foreach ($child in @($job.ChildJobs)) {
-            # per server: its row, or why there is none - a server that cannot be asked (access denied, a name that no longer
-            # resolves) is said so, once and then every tenth time, instead of a silent retry for InstallTimeoutMin
-            $jobErrors = @()
-            $rows = @(Receive-Job -Job $child -ErrorAction SilentlyContinue -ErrorVariable jobErrors | Where-Object { $_ -is [psobject] -and $_.PSObject.Properties['Runs'] })
-            $key = ([string]$child.Location).ToLower()
-            if ($rows.Count -gt 0) {
-                $row = $rows[-1]
-                $name = [string]$row.PSComputerName; if (-not $name) { $name = [string]$row.Computer }; if (-not $name) { $name = [string]$child.Location }
-                $out[$name.ToLower()] = $row; $script:RunStateMisses[$key] = 0
+        # one call carries one account: the servers of each account are a call of their own (Split-ServersByCredential,
+        # 05-WinRM.ps1)
+        foreach ($part in @(Split-ServersByCredential -ComputerName $names)) {
+            $asked = @($part.Servers)
+            # an account whose password was not entered, or that was refused in this window, is not sent (ACCOUNTS, 05-WinRM.ps1):
+            # said once and then every tenth time, as below
+            try { $conn = Get-ConnectionArgs -ComputerName $asked[0] }
+            catch {
+                $why = Get-ShortError $_
+                foreach ($s in $asked) { $script:RunStateMisses[$s.ToLower()] = 1 + [int]$script:RunStateMisses[$s.ToLower()] }
+                $miss = [int]$script:RunStateMisses[$asked[0].ToLower()]
+                if ($miss -eq 1 -or $miss % 10 -eq 0) { Write-PatchLog ("{0} - the install check is not sent ({1}); the install itself carries on there as a SYSTEM task (attempt {2})" -f ($asked -join ', '), $why, $miss) 'WARN' }
                 continue
             }
-            $why = 'no answer'
-            if ($jobErrors.Count -gt 0) { $why = Get-ShortError $jobErrors[0] } elseif ($child.JobStateInfo.Reason) { $why = Get-ShortError $child.JobStateInfo.Reason } elseif ([string]$child.State -eq 'Stopped') { $why = 'no answer within the time limit' }
-            $miss = 1 + [int]$script:RunStateMisses[$key]; $script:RunStateMisses[$key] = $miss
-            if ($miss -eq 1 -or $miss % 10 -eq 0) { Write-PatchLog ("{0} - the install check got no answer ({1}); the install itself carries on there as a SYSTEM task - asked again at the next check (attempt {2})" -f $child.Location, $why, $miss) 'WARN' }
+            $job = Invoke-Command -ComputerName $asked @conn -ScriptBlock $script:RemoteRunStateScript -ArgumentList $script:Config.RemoteStaging, $stamps -AsJob -ErrorAction Stop
+            Wait-PatcherJob -Job $job -Activity 'Checking the installs' -TimeoutSec (60 * [math]::Max(1, [math]::Ceiling($asked.Count / 32.0)))
+            foreach ($child in @($job.ChildJobs)) {
+                # per server: its row, or why there is none - a server that cannot be asked (access denied, a name that no longer
+                # resolves) is said so, once and then every tenth time, instead of a silent retry for InstallTimeoutMin
+                $jobErrors = @()
+                $rows = @(Receive-Job -Job $child -ErrorAction SilentlyContinue -ErrorVariable jobErrors | Where-Object { $_ -is [psobject] -and $_.PSObject.Properties['Runs'] })
+                $key = ([string]$child.Location).ToLower()
+                if ($rows.Count -gt 0) {
+                    $row = $rows[-1]
+                    $name = [string]$row.PSComputerName; if (-not $name) { $name = [string]$row.Computer }; if (-not $name) { $name = [string]$child.Location }
+                    $out[$name.ToLower()] = $row; $script:RunStateMisses[$key] = 0
+                    continue
+                }
+                $why = 'no answer'
+                if ($jobErrors.Count -gt 0) { $why = Get-ShortError $jobErrors[0] } elseif ($child.JobStateInfo.Reason) { $why = Get-ShortError $child.JobStateInfo.Reason } elseif ([string]$child.State -eq 'Stopped') { $why = 'no answer within the time limit' }
+                $miss = 1 + [int]$script:RunStateMisses[$key]; $script:RunStateMisses[$key] = $miss
+                if ($miss -eq 1 -or $miss % 10 -eq 0) { Write-PatchLog ("{0} - the install check got no answer ({1}); the install itself carries on there as a SYSTEM task - asked again at the next check (attempt {2})" -f $child.Location, $why, $miss) 'WARN' }
+            }
+            Remove-Job -Job $job -Force -ErrorAction SilentlyContinue
         }
-        Remove-Job -Job $job -Force -ErrorAction SilentlyContinue
     } catch { Write-PatchLog "The install check failed (the installs themselves are unaffected): $(Get-ShortError $_)" 'WARN' }
     return $out
 }
@@ -1024,7 +1046,7 @@ function Update-InstallFlagsFromStatus {
     # After a status check: every open run on the servers just checked is matched against what the server reported
     # (PatchRuns / PatchResults in its Status result) and finished, kept running, or marked unknown.  -Asked: when the
     # check began.  A run another window noted since then is not in these answers: it is left for the next check
-    # (Resolve-InstallRun) - "no record of this run" was written for an install that had just been launched.
+    # (Resolve-InstallRun): an install just launched must not be written down as "no record of this run".
     param([string[]]$Servers, [datetime]$Asked = [datetime]::MinValue)
     $done = @()
     foreach ($s in @($Servers)) {
@@ -1082,7 +1104,7 @@ function Get-PatchStagePlan {
 }
 
 function Copy-PatchToServers {
-    # STAGE ONLY: the ticked files are copied to C:\PatchStaging on the ticked servers and verified (SHA256); nothing is
+    # STAGE ONLY: the ticked files are copied to C:\WinRMToolkit on the ticked servers and verified (SHA256); nothing is
     # installed, and PATCH IT! later finds them there and skips the copy.  The steps: fresh status, the plan, the change
     # record ('OS patch stage', Not recorded by default: no form), per server the locked staging folder and the slice
     # copy.  No pre-action confirmations: a copy changes no installed software.
@@ -1179,8 +1201,8 @@ function Install-PatchOnServers {
     }
 
     # 2a. More than one ticked update is ready for a server: said outright, before the plan, so that nobody expects them all
-    #     to go.  One is installed per server per run; the others wait for the next run (owner 2026-12-03: two files ticked,
-    #     and the only word about it was a "waits" line inside the plan).  "The next run", not "the reboot": a servicing
+    #     to go.  One is installed per server per run; the others wait for the next run (a "waits" line inside the plan
+    #     alone is easy to miss).  "The next run", not "the reboot": a servicing
     #     stack update leaves none pending, and the cumulative update is ready the moment it is in (live test 2026-12-04).
     $waiting = @($plan | Where-Object { -not $_.Go -and [string]$_.Reason -like 'waits - one update per server per run*' })
     if ($waiting.Count -gt 0) {
@@ -1217,9 +1239,9 @@ Continue to the safety checks?
         foreach ($e in $early) { Write-PatchLog ("CONFIRMED by {0}: {1} goes before the ready cumulative update {2} on {3}" -f $who, $e.KB, $e.Cumulative, $e.Computer) 'WARN' }
     }
 
-    # 4 + 5. The pre-action confirmations (Settings tab).  Strict comparison: anything but a real $true aborts.
     $goServers = @(Get-UniqueNames ($todo | ForEach-Object { $_.Computer }))
-    # 3b. The change record (ticket / change number, approver, window): Cancel = nothing happens
+    # 3b. The change record (ticket / change number, approver, window): Cancel = nothing happens.  Then 4 + 5, the
+    #     pre-action confirmations (Settings tab) - a strict comparison: anything but a real $true aborts.
     $change = Request-ChangeRecord -Action 'OS patch install' -Servers $goServers -Items (($todo | ForEach-Object { $_.KB } | Select-Object -Unique) -join ', ')
     if (-not $change) { return @() }
     $changeText = Format-ChangeText $change
@@ -1245,9 +1267,10 @@ Continue to the safety checks?
     }
     $results = @()
 
-    # 6c. The Trellix Agent (the box on the tab, ticked by default): the two agent services are set to Disabled and stopped
-    #     on each server before anything is copied - the field test saw the install fail and roll back with them running.
-    #     A server where that fails is dropped (fail closed; untick the box to install with the agent running).
+    # 6c. The Trellix Agent (the box on the tab, unticked by default).  Ticked: the two agent services are set to
+    #     Disabled and stopped on each server before anything is copied - the field test saw the install fail and roll
+    #     back with them running.  A server where that fails is dropped (fail closed; untick the box to install with
+    #     the agent running).
     if ($stopAgent) {
         $agentRows = @(Invoke-TrellixAgentChange -ComputerName $goServers -Mode stop -Change $change -Action 'OS patch install')
         $agentFailed = @($agentRows | Where-Object { -not $_.Success } | ForEach-Object { $_.Server })
@@ -1443,7 +1466,7 @@ function Get-KBFromName {
 
 function Remove-DuplicateServers {
     # Two names that resolve to the SAME computer (short name + FQDN, or different case) would get two
-    # concurrent installs.  After a status check we know each server's real name, so keep the first alias.
+    # concurrent installs.  After a status check each server's real name is known, so the first alias is kept.
     param([string[]]$Names)
     $seen = @{}
     $keep = @()
@@ -1467,12 +1490,15 @@ function Remove-DuplicateServers {
 # RUNS ON THE TARGET SERVER: refuses to reboot while servicing is active, then schedules the
 # restart $DelaySec out (10 s; 60 s when the server is the toolkit PC itself, so the log and the
 # change log are written before the toolkit goes down with it) with shutdown.exe, so this call
-# returns before the connection is cut.
+# returns before the connection is cut.  With a notice (people are logged on and the
+# operator chose to tell them) the restart's own notice carries the words, and once the
+# restart is scheduled every session gets them in a message box.
 $script:RemoteRebootScript = {
-    param([string]$Operator, [string]$ChangeText = '', [string]$Staging = '', [int]$DelaySec = 10)
+    param([string]$Operator, [string]$ChangeText = '', [string]$Staging = '', [int]$DelaySec = 10, [string]$Notice = '')
     if ($DelaySec -lt 5) { $DelaySec = 5 }
     # Same "really servicing?" test as the status and install scripts: dism/wusa present, TiWorker actually
-    # busy (CPU over 2 s), or the Windows Update agent installing.  An idle TiWorker does not block a reboot.
+    # busy (0.25 s of CPU or more in 2 s), or the Windows Update agent installing.  An idle TiWorker does not block
+    # a reboot.
     # Its own block, so the check can be run on its own - nothing in it can reach shutdown.exe.
     $busyCheck = {
         $found = @(Get-Process -Name dism, wusa -ErrorAction SilentlyContinue | ForEach-Object { $_.ProcessName } | Sort-Object -Unique)
@@ -1492,16 +1518,186 @@ $script:RemoteRebootScript = {
     }
     $busy = @(& $busyCheck)
     if ($busy.Count -gt 0) { throw "servicing still running ($($busy -join ', ')) - NOT rebooting; try again in a few minutes" }
+    $told = ''
+    $Notice = (([string]$Notice) -replace '\s+', ' ').Trim()   # one line: a line break would end the message early
     $comment = "WinRM Toolkit reboot requested by $Operator - change $ChangeText"
+    if ($Notice) { $comment = $Notice + ' (' + $comment + ')' }
     $comment = $comment -replace '"', "'"   # PowerShell 5.1 passes a native argument's quotes unescaped: one would split the comment into extra switches
     if ($comment.Length -gt 500) { $comment = $comment.Substring(0, 500) }   # shutdown.exe takes at most 512 characters
     $null = & shutdown.exe /r /t $DelaySec /d p:2:17 /c $comment 2>&1
     if ($LASTEXITCODE -ne 0) { throw "shutdown.exe returned $LASTEXITCODE" }
+    # the people logged on are told once the restart is scheduled, never before: a restart Windows refused is not
+    # announced (msg.exe: a message box in every session, open for the countdown).  A server where the message fails
+    # restarts all the same - Windows shows the restart's own notice, which carries the same words
+    if ($Notice) {
+        try {
+            $msgExe = Join-Path $env:SystemRoot 'System32\msg.exe'
+            if (Test-Path -LiteralPath $msgExe) { $null = $Notice | & $msgExe '*' "/TIME:$DelaySec" 2>&1; if ($LASTEXITCODE -eq 0) { $told = ', logged-on users messaged' } }
+        } catch { }
+    }
     # the server's own change record: Application event 920, and change-log.txt when the (locked-down) staging folder exists
-    $line = '{0} | Reboot | restart in {3} s | change {1} | by {2} | scheduled' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $ChangeText, $Operator, $DelaySec
+    $line = '{0} | Reboot | restart in {3} s{4} | change {1} | by {2} | scheduled' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $ChangeText, $Operator, $DelaySec, $told
     try { if (-not [System.Diagnostics.EventLog]::SourceExists('OfflinePatcher')) { New-EventLog -LogName Application -Source 'OfflinePatcher' -ErrorAction Stop }; Write-EventLog -LogName Application -Source 'OfflinePatcher' -EventId 920 -EntryType Information -Message ("WinRM Toolkit reboot on {0}: {1}" -f $env:COMPUTERNAME, $line) -ErrorAction Stop } catch { }
     if ($Staging -and (Test-Path -LiteralPath $Staging)) { try { Add-Content -LiteralPath ($Staging.TrimEnd('\') + '\change-log.txt') -Value $line -Encoding UTF8 -ErrorAction Stop } catch { } }
-    return "reboot scheduled in $DelaySec s on $env:COMPUTERNAME"
+    return "reboot scheduled in $DelaySec s on $env:COMPUTERNAME$told"
+}
+
+# ---------------------------------------------------------------------
+#  BEFORE A REBOOT: WHO IS LOGGED ON.  After the change record, and
+#  before anything is sent, the servers about to restart are asked who is
+#  logged on: the console and Remote Desktop sessions, as quser lists them
+#  (read-only).  Nobody anywhere: the reboot goes ahead as always.
+#  Otherwise the sessions are shown, with three choices:
+#    Message, reboot in 60 s   every session on those servers gets the
+#                              message - offered with the change in it -
+#                              and their restart begins RebootGraceSec
+#                              later; a server with nobody on it restarts
+#                              as always
+#    Reboot now                the restart as always (10 s), no message
+#    Abort                     no reboot is sent; the change log says so
+#  A server that could not be asked counts as "someone may be there".
+#  The answer is of the moment: it is not kept with the saved results.
+# ---------------------------------------------------------------------
+$script:PresetRebootNotice = $null   # console use, no window: @{ Choice = 'Message' | 'Now' | 'Abort'; Text = '' } answers in place of the window
+
+# RUNS ON THE TARGET SERVER (read-only): the console and Remote Desktop sessions, one text line each -
+# user|session|id|state|idle|logon.  Nobody logged on = no lines.
+$script:RemoteLoggedOnScript = {
+    $lines = @(); $err = ''
+    try {
+        $exe = Join-Path $env:SystemRoot 'System32\quser.exe'
+        if (-not (Test-Path -LiteralPath $exe)) { throw 'quser.exe is not on this server' }
+        $ErrorActionPreference = 'Continue'   # quser says "No User exists for *" on its error stream when nobody is logged on
+        $out = @(& $exe 2>&1 | ForEach-Object { [string]$_ })
+        foreach ($row in $out) {
+            # USERNAME  SESSIONNAME  ID  STATE  IDLE TIME  LOGON TIME; a disconnected session has no session name, the
+            # heading has no number in the third place and so never matches
+            if ($row -match '^[ >]?(\S+)\s+(?:(\S+)\s+)?(\d+)\s+(\S+)\s+(\S+)\s+(\S.*)$') {
+                $lines += (('{0}|{1}|{2}|{3}|{4}|{5}' -f $Matches[1], [string]$Matches[2], $Matches[3], $Matches[4], $Matches[5], $Matches[6].Trim()) -replace '[\r\n]', ' ')
+            }
+        }
+        if ($lines.Count -eq 0) {
+            $said = ((@($out | Where-Object { $_ -and $_.Trim() }) -join ' ') -replace '\s+', ' ').Trim()
+            if ($said -and $said -notmatch 'No User exists') { $err = $said }   # anything else quser says in place of a list is why it could not be read
+        }
+    } catch { $err = $_.Exception.Message }
+    [pscustomobject]@{ Computer = $env:COMPUTERNAME; Sessions = $lines; ReadError = $err }
+}
+
+function Get-LoggedOnUsers {
+    # Who is logged on to these servers right now: one row per console or Remote Desktop session - Server, User, Session,
+    # Id, State, Idle, Logon, NotRead ''.  A server that could not be asked gets one row with NotRead = the reason.
+    # A server nobody is logged on to gets no row.
+    param([Parameter(Mandatory = $true)][string[]]$ComputerName)
+    $names = @(Get-UniqueNames $ComputerName)
+    # this run's answers only: one from an earlier reboot must never stand in for a call that fails now
+    if ($script:Results.ContainsKey('LoggedOn')) { foreach ($c in $names) { $script:Results['LoggedOn'].Remove($c) } }
+    $summary = { param($r) if ($r.ReadError) { 'the logged-on users could not be read: ' + $r.ReadError } else { '{0} session(s) logged on' -f @($r.Sessions).Count } }
+    $null = Invoke-Collector -Name 'LoggedOn' -ScriptBlock $script:RemoteLoggedOnScript -ComputerName $names -TimeoutSec 60 -Summary $summary -NoRetry
+    $rows = New-Object System.Collections.Generic.List[object]
+    foreach ($c in $names) {
+        $r = Get-CollectorResult -Name 'LoggedOn' -Server $c
+        $why = ''
+        if (-not $r) { $why = 'no answer' } elseif (-not $r.Reachable) { $why = [string]$r.Error } elseif ($r.ReadError) { $why = [string]$r.ReadError }
+        if ($why) { $rows.Add([pscustomobject]@{ Server = $c; User = ''; Session = ''; Id = ''; State = ''; Idle = ''; Logon = ''; NotRead = $why }); continue }
+        foreach ($s in @(ConvertFrom-PipeLines -Lines @($r.Sessions) -Columns @('User', 'Session', 'Id', 'State', 'Idle', 'Logon'))) {
+            $rows.Add([pscustomobject]@{ Server = $c; User = [string]$s.User; Session = [string]$s.Session; Id = [string]$s.Id; State = [string]$s.State; Idle = [string]$s.Idle; Logon = [string]$s.Logon; NotRead = '' })
+        }
+    }
+    return @($rows.ToArray())
+}
+
+function Get-RebootNoticeText {
+    # The message offered for the people logged on: the change it belongs to, and the countdown.
+    param($Change, [int]$Seconds = 60)
+    $text = ('This server will be rebooted in {0} seconds. Please save your work.' -f $Seconds)
+    if (-not $Change) { return $text }
+    $lead = ''
+    if ($Change.PSObject.Properties['Maintenance'] -and $Change.Maintenance) { $lead = 'Maintenance' }
+    elseif ((-not $Change.PSObject.Properties['Recorded'] -or $Change.Recorded) -and [string]$Change.Ref) { $lead = 'Change ' + [string]$Change.Ref }
+    if (-not $lead) { return $text }
+    return ('{0}: this server will be rebooted in {1} seconds. Please save your work.' -f $lead, $Seconds)
+}
+
+function New-RebootSessionsDialog {
+    # The window between the change record and the reboot, built and not yet shown: the sessions, the message, the
+    # three buttons.  Returns @{ Form; Grid; Box; Buttons; Intro } - Show-RebootSessions shows it and reads the
+    # answer.
+    param([object[]]$Rows, [string[]]$Servers, [string]$Text, [int]$Seconds = 60)
+    $dlg = New-ToolkitDialogForm
+    $dlg.Text = 'Logged on - Reboot'
+    $dlg.Size = New-Object System.Drawing.Size(860, 480); $dlg.MinimumSize = New-Object System.Drawing.Size(700, 360)
+    $dlg.StartPosition = 'CenterParent'; $dlg.Font = New-Object System.Drawing.Font('Segoe UI', 9)
+    $sessions = @($Rows | Where-Object { -not $_.NotRead }); $unread = @($Rows | Where-Object { $_.NotRead })
+    $top = New-Object System.Windows.Forms.Panel; $top.Dock = 'Top'; $top.Height = 34
+    $intro = New-Object System.Windows.Forms.Label; $intro.Location = New-Object System.Drawing.Point(10, 9); $intro.AutoSize = $true
+    $intro.Text = ('{0} session(s) on {1} of the {2} server(s) about to restart{3}' -f $sessions.Count, @(Get-UniqueNames ($sessions | ForEach-Object { $_.Server })).Count, @($Servers).Count, $(if ($unread.Count -gt 0) { '; {0} server(s) could not be asked' -f $unread.Count } else { '' }))
+    $top.Controls.Add($intro)
+    $say = New-Object System.Windows.Forms.Panel; $say.Dock = 'Bottom'; $say.Height = 78
+    $sayLabel = New-Object System.Windows.Forms.Label; $sayLabel.Text = 'Message to the people logged on:'; $sayLabel.Location = New-Object System.Drawing.Point(10, 6); $sayLabel.AutoSize = $true
+    $box = New-Object System.Windows.Forms.TextBox; $box.Multiline = $true; $box.MaxLength = 240; $box.Text = $Text
+    $box.Location = New-Object System.Drawing.Point(10, 26); $box.Size = New-Object System.Drawing.Size(($dlg.ClientSize.Width - 20), 44); $box.Anchor = 'Top, Left, Right'
+    $say.Width = $dlg.ClientSize.Width; $say.Controls.AddRange(@($sayLabel, $box))
+    $grid = New-ConsoleGrid -NoCheckBoxes -Columns @(@{ Name = 'Server'; Width = 190 }, @{ Name = 'User'; Width = 190 }, @{ Name = 'Session'; Width = 100 }, @{ Name = 'State'; Width = 70 }, @{ Name = 'Idle'; Width = 80 }, @{ Name = 'Logged on'; Width = 180; Fill = $true })
+    $shown = @(foreach ($r in @($Rows)) {
+        if ($r.NotRead) { [pscustomobject]@{ Server = $r.Server; User = 'not read'; Session = ''; State = ''; Idle = ''; 'Logged on' = $r.NotRead; Colour = 'LightGray'; Tip = $r.NotRead } }
+        else { [pscustomobject]@{ Server = $r.Server; User = $r.User; Session = $r.Session; State = $r.State; Idle = $r.Idle; 'Logged on' = $r.Logon; Colour = 'White'; Tip = '' } }
+    })
+    Set-GridRows -Grid $grid -Rows $shown -RowColour { param($row) $row.Colour } -ToolTipProperty 'Tip'
+    # dock order: the buttons at the very bottom, the message above them, the heading on top, the grid in what is left
+    $dlg.Controls.Add($say)
+    $bar = New-DialogButtonBar -Dialog $dlg -Hint 'Abort = no reboot is sent' -Buttons @(
+        @{ Text = ('Message, reboot in {0} s' -f $Seconds); Result = 'Yes'; Width = 190; Colour = 'Khaki'; Tip = 'Sends the message, then restarts after the countdown' },
+        @{ Text = 'Reboot now'; Result = 'No'; Width = 110; Colour = 'Khaki'; Tip = 'Restarts as always, without a message' },
+        @{ Text = 'Abort'; Result = 'Cancel'; Width = 90; Tip = 'No reboot is sent' })
+    $dlg.Controls.Add($top); $dlg.Controls.Add($grid); $grid.BringToFront()
+    $dlg.AcceptButton = $null; $dlg.CancelButton = $bar.Buttons[2]   # Enter must not restart a server by accident; Esc and the X abort
+    return @{ Form = $dlg; Grid = $grid; Box = $box; Buttons = $bar.Buttons; Intro = $intro }
+}
+
+function Show-RebootSessions {
+    # Shows the window and returns @{ Choice = 'Message' | 'Now' | 'Abort'; Text = the message as it stands in the box }.
+    # Closing the window any other way than by its first two buttons is Abort.
+    param([object[]]$Rows, [string[]]$Servers, [string]$Text, [int]$Seconds = 60)
+    $w = New-RebootSessionsDialog -Rows $Rows -Servers $Servers -Text $Text -Seconds $Seconds
+    $answer = [string]$w.Form.ShowDialog($script:Gui['Form'])
+    $said = [string]$w.Box.Text
+    $w.Form.Dispose()
+    $choice = 'Abort'; if ($answer -eq 'Yes') { $choice = 'Message' } elseif ($answer -eq 'No') { $choice = 'Now' }
+    return @{ Choice = $choice; Text = $said }
+}
+
+function Request-RebootNotice {
+    # The step between the change record and the reboot.  Returns @{ Choice = 'Now' | 'Message' | 'Abort'; Text = the
+    # message; Seconds = the countdown; Servers = the servers the message goes to (someone is logged on, or it could not
+    # be asked) }.  Nobody logged on anywhere: 'Now', no question.  No window and nothing preset: 'Now', nothing read.
+    param([string[]]$Servers, $Change)
+    $seconds = [math]::Max(10, [int]$script:Config.RebootGraceSec)
+    $answer = @{ Choice = 'Now'; Text = ''; Seconds = $seconds; Servers = @() }
+    $preset = $script:PresetRebootNotice
+    if (-not $preset -and -not $script:Gui['Form']) { return $answer }
+    Write-PatchLog 'Asking the servers about to restart who is logged on (quser, read-only)' 'WHY'
+    $rows = @(Get-LoggedOnUsers -ComputerName $Servers)
+    if ($rows.Count -eq 0) { Write-PatchLog 'Nobody is logged on to the servers about to restart' 'INFO'; return $answer }
+    foreach ($g in @($rows | Group-Object Server)) {
+        $first = $g.Group[0]
+        if ($first.NotRead) { Write-PatchLog ("{0} - who is logged on could not be read: {1}" -f $g.Name, $first.NotRead) 'WARN' }
+        else { Write-PatchLog ("{0} - logged on: {1}" -f $g.Name, (@($g.Group | ForEach-Object { '{0} ({1}{2})' -f $_.User, $_.State, $(if ($_.Session) { ', ' + $_.Session } else { '' }) }) -join ', ')) 'INFO' }
+    }
+    $answer.Servers = @(Get-UniqueNames ($rows | ForEach-Object { $_.Server }))
+    $text = Get-RebootNoticeText -Change $Change -Seconds $seconds
+    $choice = 'Abort'
+    if ($preset) { $choice = [string]$preset.Choice; if ([string]$preset.Text) { $text = [string]$preset.Text } }
+    else { $picked = Show-RebootSessions -Rows $rows -Servers $Servers -Text $text -Seconds $seconds; $choice = [string]$picked.Choice; if ($choice -eq 'Message') { $text = [string]$picked.Text } }
+    if ($choice -notin 'Now', 'Message', 'Abort') { $choice = 'Abort' }
+    $answer.Choice = $choice
+    if ($choice -eq 'Message') {
+        $text = ($text -replace '\s+', ' ').Trim()
+        if (-not $text) { $text = Get-RebootNoticeText -Change $Change -Seconds $seconds }   # an emptied box: the message offered
+        if ($text.Length -gt 240) { $text = $text.Substring(0, 240) }
+        $answer.Text = $text
+    }
+    return $answer
 }
 
 function Restart-PatchedServers {
@@ -1571,23 +1767,46 @@ function Restart-PatchedServers {
     if (-not $change) { return }
     $changeText = Format-ChangeText $change
 
+    # who is logged on to them: asked now, and shown with three choices - tell them and restart RebootGraceSec later,
+    # restart as always, or send no reboot at all (Request-RebootNotice, above)
+    $notice = Request-RebootNotice -Servers $toReboot -Change $change
+    if ($notice.Choice -eq 'Abort') {
+        Write-PatchLog "$who aborted the reboot at the list of logged-on users - no reboot sent" 'WARN'
+        Write-ChangeLog -Record $change -Server $toReboot -Action 'Reboot' -Result 'aborted at the logged-on users - nothing changed'
+        return
+    }
+    $toldSet = @()
+    if ($notice.Choice -eq 'Message') {
+        $toldSet = @($notice.Servers)
+        Write-PatchLog ("$who chose to message the logged-on users of {0} and restart {1} s later: ""{2}""" -f ($toldSet -join ', '), $notice.Seconds, $notice.Text) 'INFO'
+    } elseif (@($notice.Servers).Count -gt 0) { Write-PatchLog ("$who chose to reboot without a message; logged on, or not read: " + (@($notice.Servers) -join ', ')) 'WARN' }
+
     # the toolkit PC itself (Test-ThisComputer) goes last, with shutdown.exe run here and a 60 s countdown instead of 10:
     # its restart closes the toolkit with everything on the screen, so the log and the change log are written first; the
     # open run is on record and the next status check, after the toolkit is started again, finishes it (field test 2026-11)
     $selfOnes = @($toReboot | Where-Object { Test-ThisComputer -Name $_ })
     $sent = @(); $before = @{}   # for the watch after the reboot: who was sent one, and each one's status from just before it
     foreach ($c in (@($toReboot | Where-Object { $selfOnes -notcontains $_ }) + @($selfOnes))) {
-        $delay = 10; $selfText = ''
-        if ($selfOnes -contains $c) { $delay = 60; $selfText = ' (this computer - the toolkit closes with the restart; shutdown /a cancels it)' }
+        $delay = 10; $selfText = ''; $say = ''
+        if ($toldSet -contains $c) { $delay = [int]$notice.Seconds; $say = [string]$notice.Text }   # someone is logged on there: the message, and the countdown it names
+        if ($selfOnes -contains $c) { $delay = [math]::Max(60, $delay); $selfText = ' (this computer - the toolkit closes with the restart; shutdown /a cancels it)' }
         try {
-            $msg = Invoke-ToolkitCommand -ComputerName $c -ScriptBlock $script:RemoteRebootScript -ArgumentList @($who, $changeText, $script:Config.RemoteStaging, $delay) -Explain "RemoteRebootScript: refuse if dism/TiWorker busy, then shutdown.exe /r /t $delay"
+            $callArgs = @($who, $changeText, $script:Config.RemoteStaging, $delay)
+            $explain = "RemoteRebootScript: refuse if dism/TiWorker busy, then shutdown.exe /r /t $delay"
+            if ($say) { $callArgs += $say; $explain = "RemoteRebootScript: refuse if dism/TiWorker busy, shutdown.exe /r /t $delay, then message the logged-on users (msg.exe)" }
+            $msg = Invoke-ToolkitCommand -ComputerName $c -ScriptBlock $script:RemoteRebootScript -ArgumentList $callArgs -Explain $explain
             Write-PatchLog "REBOOT $c - $msg$selfText (by $who)" 'OK'
-            Write-ChangeLog -Record $change -Server $c -Action 'Reboot' -Result "reboot scheduled in $delay s"
+            $outcome = "reboot scheduled in $delay s"
+            if ($say -and [string]$msg -match 'messaged') { $outcome += ', logged-on users messaged' }
+            elseif ($say) { $outcome += ', the message box could not be sent - the restart notice of Windows carries the message'; Write-PatchLog "$c - msg.exe did not deliver the message box; the restart notice Windows shows carries the same words" 'WARN' }
+            Write-ChangeLog -Record $change -Server $c -Action 'Reboot' -Result $outcome
             $sent += $c; $before[$c] = $script:ServerStatus[$c]
-            $script:ServerStatus.Remove($c)   # old status is now meaningless
+            # what the status said of the server no longer holds; its record of the status checks is kept for the next one
+            Set-StatusVerifiedKept -Server $c -Status $before[$c]
+            $script:ServerStatus.Remove($c)
         } catch {
             $err = Get-ShortError $_
-            if ($err -match 'shut down|restart|connection|closed|aborted') { Write-PatchLog "REBOOT $c - the connection dropped while the reboot was being sent; it is probably rebooting: $err" 'WARN'; $sent += $c; $before[$c] = $script:ServerStatus[$c]; $script:ServerStatus.Remove($c); Write-ChangeLog -Record $change -Server $c -Action 'Reboot' -Result "probably rebooting (the connection dropped): $err" }
+            if ($err -match 'shut down|restart|connection|closed|aborted') { Write-PatchLog "REBOOT $c - the connection dropped while the reboot was being sent; it is probably rebooting: $err" 'WARN'; $sent += $c; $before[$c] = $script:ServerStatus[$c]; Set-StatusVerifiedKept -Server $c -Status $before[$c]; $script:ServerStatus.Remove($c); Write-ChangeLog -Record $change -Server $c -Action 'Reboot' -Result "probably rebooting (the connection dropped): $err" }
             else { Write-PatchLog "REBOOT $c - refused or failed: $err" 'ERROR'; Write-ChangeLog -Record $change -Server $c -Action 'Reboot' -Result "refused or failed: $err" }
         }
     }
@@ -1603,14 +1822,15 @@ function Restart-PatchedServers {
 #  RebootCheckAfterSec (20 s) on, the server's WinRM port is tried every
 #  RebootCheckEverySec; once the server has been away and answers again,
 #  the console's own check runs for it (O/S Patching: status and
-#  inventory; Software: status, inventory, software state) and one line
+#  inventory; Software: status, inventory, software state, licensing) and one line
 #  in the log says what the restart left - the updates that waited for
 #  it on the server or not, a reboot still pending or not.
 #    * The proof of the restart is the server's own boot time, later than
 #      the one read just before the request: an answer from a server that
 #      has not gone down yet is not taken for it.
 #    * A timer of the window does the looking - no wait loop, every button
-#      stays free - and a check starts only while no other action runs.
+#      stays free - and a check starts only while no other action runs
+#      and no loading box is up.
 #    * After RebootWatchMin the watch of a server ends with a line in the
 #      log; its row waits for a check by hand.  0 = no watch at all.
 #    * Nothing here restarts anything, and nothing is sent to a server
@@ -1639,8 +1859,8 @@ function Start-RebootWatch {
         $old = $Before[$c]
         $boot = $null; if ($old -and $old.LastBoot -is [datetime]) { $boot = $old.LastBoot }
         # the updates this restart finishes: installed with success by a run of the tool since the server last started,
-        # and not in place before the restart.  A result from before that start is the story of an earlier restart: its
-        # file stays on the server for two weeks, and an update that was undone then would be named as undone again at
+        # and not in place before the restart.  A result from before that start is the story of an earlier restart:
+        # the status check hands it back for two weeks, and an update undone then would be named as undone again at
         # every restart since.  (The run's stamp is the clock of the PC that launched it - this one, as a rule - and so
         # is the boot time as it is read here; five minutes are allowed between the two clocks.)
         $waiting = @()
@@ -1759,9 +1979,10 @@ function Complete-RebootWatch {
 
 function Invoke-RebootWatchTick {
     # One pass of the watch: per server one look at its port when its time has come; then - only while no other action
-    # runs - the check of the servers that are back.  A server counts as back when it answered two looks in a row
-    # after having been away, or still answers 90 s after the request (a restart quicker than the looks, or one that
-    # has not begun: the boot time tells them apart, and the second is then left until it has been away).
+    # runs and no loading box is up - the check of the servers that are back.  A server counts as back when it
+    # answered two looks in a row after having been away, or still answers 90 s after the request (a restart quicker
+    # than the looks, or one that has not begun: the boot time tells them apart, and the second is then left until it
+    # has been away).
     if (-not $script:RebootWatch -or $script:RebootWatch.Count -eq 0) { return }
     $now = Get-Date
     $ended = $false
@@ -1788,6 +2009,11 @@ function Invoke-RebootWatchTick {
     if ($ready.Count -gt 0) {
         if ($script:Gui['Busy']) {
             foreach ($w in @($ready | Where-Object { -not $_.Told })) { $w.Told = $true; Write-PatchLog ("REBOOT {0} - answers on WinRM again; its check runs when '{1}' has finished" -f $w.Server, $script:Gui['BusyName']) 'INFO' }
+        } elseif ($script:Gui['Loading']) {
+            # a loading box is up (Invoke-WithLoadingBox): this pass runs between two of its items, and the check - which
+            # waits for its servers for as long as they take - would hold the box at that item until it ended.  The
+            # pass after the box has closed runs it.
+            foreach ($w in @($ready | Where-Object { -not $_.Told })) { $w.Told = $true; Write-PatchLog ("REBOOT {0} - answers on WinRM again; its check runs when the window has finished loading" -f $w.Server) 'INFO' }
         } elseif ($script:Gui['Form']) { Invoke-GuiAction -Name 'Check after reboot' -Action { Invoke-RebootWatchCheck } }
         else { Invoke-RebootWatchCheck }
     } elseif ($ended -and $script:Gui['Form'] -and -not $script:Gui['Busy']) { try { Invoke-ConsoleRefresh } catch { } }   # a row that said "restarting"

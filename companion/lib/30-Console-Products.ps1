@@ -22,7 +22,7 @@ function Get-ProductRows {
         $address = Get-ProductSourceUrl -Product $prod
         $tip = [string]$prod.Note
         if ([bool]$prod.Enabled -ne [bool]$prod.EnabledInFile) { $tip = ('{0}  (data\products.psd1 has it {1}; this site''s tick is saved in settings\environment.json)' -f $tip, $(if ($prod.EnabledInFile) { 'on' } else { 'off' })).Trim() }
-        [pscustomobject]@{ Product = $prod.Name; Id = $prod.Id; Source = $prod.Source; From = $address; 'Goes to' = $goes; Signers = ($prod.Signers -join ' / '); Note = $prod.Note; Url = $address; Enabled = [bool]$prod.Enabled; InFile = [bool]$prod.EnabledInFile; Tip = $tip }
+        [pscustomobject]@{ Product = $prod.Name; Id = $prod.Id; Source = $prod.Source; From = $address; 'Goes to' = $goes; Signers = $(if ([bool]$prod.Unsigned -and @($prod.Signers).Count -eq 0) { 'not signed - SHA256 only' } else { $prod.Signers -join ' / ' }); Note = $prod.Note; Url = $address; Enabled = [bool]$prod.Enabled; InFile = [bool]$prod.EnabledInFile; Tip = $tip }
     })
 }
 
@@ -150,12 +150,13 @@ TICK WHAT THIS SITE WANTS
   * Tick a product to fetch it, take the tick away to leave it. Press Save products: the page shows what changes first. Undo unsaved changes goes back to what is saved.
   * The ticks are this site's own (settings\environment.json). data\products.psd1 keeps its own on / off for every product and is not written to: a product nobody ticked or unticked follows the file.
   * A product without a tick shows as "Off" on the Library tab and is never fetched, not by the buttons and not by the scheduled task.
-  * Read a product's note (the last column, and the tip over the row) before ticking one that ships off: Npcap's free licence covers five systems and has no silent install.
+  * Read a product's note (the last column, and the tip over the row) before ticking one that ships off: Npcap's free licence covers five systems and has no silent install; 7-Zip's installers are not signed; Management Studio's entry fetches Microsoft's small installer only, with which a person builds the offline folder.
 
 CHECK WHERE A FILE COMES FROM
 
   * The From column is the address the tool reads for that product: the Microsoft Update Catalog, the VMware package site, a vendor's download page, Microsoft's Edge list for administrators. Click it and it opens in your browser.
   * Compare it with the vendor's own site before trusting it. The tool only ever takes a file from the address shown, checks it against the hash the vendor publishes there and against the signer in the Signers column.
+  * "not signed - SHA256 only" in the Signers column: the vendor signs none of its files (7-Zip). The hash the vendor publishes is then the only proof that the file is the vendor's; a file without a matching one is deleted. The WinRM toolkit installs such a file only from a package registered with the tick "Allow it unsigned".
   * The addresses in the running log can be clicked the same way.
 
 INSTALLERS WHOSE LINK IS GIVEN BY HAND

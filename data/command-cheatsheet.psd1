@@ -10,14 +10,16 @@
     #  Whether a command may change a server is worked out by the tool
     #  (Get-CommandRisk), not written here: those show in dark red and ask
     #  for a change record and a confirmation before they run.
+    #  Remove-OldToolkitFolder is a command of the toolkit, not of Windows:
+    #  its definition goes to the server with it.
     #  Add your own: a Section with a Name and Commands (Command + What).
     #  Inside '...', a quote is written twice: 'Status -eq ''Stopped'''.
     # =================================================================
-    AsOf = '2026-10-22'
+    AsOf = '2026-12-15'
 
     Sections = @(
         @{ Name = 'Services'; Commands = @(
-            @{ Command = 'Get-Service -Name <name>'; What = 'One service: its state and how it starts.' }
+            @{ Command = 'Get-Service -Name <name>'; What = 'One service: running or stopped, and its display name.' }
             @{ Command = 'Get-Service | Where-Object Status -eq ''Stopped'''; What = 'Every stopped service.' }
             @{ Command = 'Get-CimInstance Win32_Service -Filter "Name=''<name>''" | Select-Object Name, State, StartMode, PathName'; What = 'The program a service runs (PathName) - take that path into Test-Path.' }
             @{ Command = 'Test-Path ''<path>'''; What = 'Does a file or folder exist?  False for a service''s program = the service was left behind by an uninstall.' }
@@ -36,11 +38,11 @@
         ) }
         @{ Name = 'Disks and files'; Commands = @(
             @{ Command = 'Get-PSDrive -PSProvider FileSystem'; What = 'Used and free space per drive.' }
-            @{ Command = 'Get-ChildItem ''<folder>'' | Sort-Object LastWriteTime -Descending | Select-Object -First 20'; What = 'The 20 newest files in a folder.' }
+            @{ Command = 'Get-ChildItem ''<folder>'' | Sort-Object LastWriteTime -Descending | Select-Object -First 20'; What = 'The 20 newest files and sub-folders of a folder.' }
             @{ Command = 'Get-ChildItem ''<folder>'' -Recurse -File | Measure-Object Length -Sum'; What = 'How many files a folder holds, and their size in bytes (Sum).' }
             @{ Command = 'Get-Content ''<file>'' -Tail 50'; What = 'The last 50 lines of a text or log file.' }
             @{ Command = 'Select-String -Path ''<file>'' -Pattern ''<text>'''; What = 'The lines of a file that contain a word.' }
-            @{ Command = 'Get-ChildItem ''C:\PatchStaging'' -Recurse'; What = 'What this toolkit has staged on the server.' }
+            @{ Command = 'Get-ChildItem ''C:\WinRMToolkit'' -Recurse'; What = 'What this toolkit keeps on the server: its records, and what it has staged.' }
         ) }
         @{ Name = 'Event logs'; Commands = @(
             @{ Command = 'Get-WinEvent -LogName System -MaxEvents 20'; What = 'The 20 newest System events.' }
@@ -48,14 +50,15 @@
             @{ Command = 'Get-WinEvent -FilterHashtable @{ LogName = ''System''; Id = 7000, 7009, 7031, 7034 } -MaxEvents 20'; What = 'Services that failed to start or stopped unexpectedly.' }
             @{ Command = 'Get-WinEvent -FilterHashtable @{ LogName = ''System''; Id = 1074, 6008 } -MaxEvents 10'; What = 'Who restarted the server and why (1074), and unexpected shutdowns (6008).' }
             @{ Command = 'Get-WinEvent -FilterHashtable @{ LogName = ''Application''; ProviderName = ''MsiInstaller'' } -MaxEvents 20'; What = 'Installs and removals by Windows Installer (1033 install, 1034 removal, 1038 restart needed).' }
-            @{ Command = 'Get-WinEvent -FilterHashtable @{ LogName = ''Application''; ProviderName = ''OfflinePatcher'' } -MaxEvents 20'; What = 'This toolkit''s own records on the server: 900 patch, 910 software, 920 reboot, 930 command.' }
-            @{ Command = 'Get-Content ''C:\PatchStaging\change-log.txt'' -Tail 20'; What = 'The change record this toolkit keeps on the server.' }
+            @{ Command = 'Get-WinEvent -FilterHashtable @{ LogName = ''Application''; ProviderName = ''OfflinePatcher'' } -MaxEvents 20'; What = 'This toolkit''s own records on the server: 900 patch, 910 software, 920 reboot, 930 command, 940 Trellix Agent services, 950 scheduled task.' }
+            @{ Command = 'Get-Content ''C:\WinRMToolkit\change-log.txt'' -Tail 20'; What = 'The change record this toolkit keeps on the server.' }
         ) }
         @{ Name = 'Software and updates'; Commands = @(
-            @{ Command = 'Get-HotFix | Sort-Object InstalledOn -Descending | Select-Object -First 10'; What = 'The 10 newest updates.' }
+            # the date as a script block: sorted by the property's name, an update Windows lists with an empty date is an error
+            @{ Command = 'Get-HotFix | Sort-Object { $_.InstalledOn } -Descending | Select-Object -First 10'; What = 'The 10 newest updates.' }
             @{ Command = 'Get-ItemProperty ''HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*'' | Where-Object DisplayName -like ''*<name>*'' | Select-Object DisplayName, DisplayVersion, InstallLocation'; What = 'A 64-bit program as Programs and Features knows it.' }
             @{ Command = 'Get-ItemProperty ''HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'' | Where-Object DisplayName -like ''*<name>*'' | Select-Object DisplayName, DisplayVersion, InstallLocation'; What = 'The same for a 32-bit program.' }
-            @{ Command = 'Get-ItemProperty ''HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*'' | Where-Object DisplayName -like ''*<name>*'' | Select-Object DisplayName, QuietUninstallString'; What = 'How a program removes itself silently (what UNINSTALL would run).' }
+            @{ Command = 'Get-ItemProperty ''HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*'' | Where-Object DisplayName -like ''*<name>*'' | Select-Object DisplayName, QuietUninstallString'; What = 'How a program removes itself silently (UNINSTALL runs it only with a no-restart switch added).' }
             @{ Command = 'Get-ScheduledTask -TaskPath ''\WinRMToolkit\'''; What = 'This toolkit''s one-shot tasks - normally none.' }
             @{ Command = 'Get-ScheduledTask -TaskName ''<name>'' | Get-ScheduledTaskInfo'; What = 'When a scheduled task last ran, and its result.' }
         ) }
@@ -85,6 +88,11 @@
             @{ Command = 'w32tm /query /status'; What = 'Where the server gets its time, and when it last synchronised.' }
             @{ Command = 'Get-TimeZone'; What = 'The server''s time zone.' }
             @{ Command = '$PSVersionTable'; What = 'The PowerShell version on the server.' }
+        ) }
+        @{ Name = 'The folder of a version before 2.5'; Commands = @(
+            @{ Command = 'Test-Path ''C:\PatchStaging'''; What = 'True = a version before 2.5 left its folder on the server.' }
+            @{ Command = 'Get-ChildItem ''C:\PatchStaging'' -Recurse'; What = 'What that folder holds.' }
+            @{ Command = 'Remove-OldToolkitFolder'; What = 'A command of this toolkit.  Moves the records of C:\PatchStaging - change log, run and result files, logs - to C:\WinRMToolkit and deletes the old folder with what was staged in it.  Not done while a run of the toolkit is going there.' }
         ) }
     )
 }

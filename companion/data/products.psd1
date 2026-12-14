@@ -23,12 +23,17 @@
     #    Exclude        catalog: titles to leave out (Preview, Dynamic Update)
     #    Monthly        catalog: $true when a release comes every month - a check that finds none for the month that
     #                   must exist by now (CatalogStaleDays after Patch Tuesday) marks the row Stale and fails the run
+    #    Ratings        catalog: $true - what the vendor's Security Update Guide says of each cumulative update of the
+    #                   month (how many vulnerabilities it fixes, how many are rated critical, how many are reported as
+    #                   exploited) is read too and written to patches\update-ratings.json for the WinRM toolkit
     #    Lines          catalog: $true for .NET - the rollup must cover the .NET lines ticked on the Settings tab
     #    Builds         catalog: only these Windows builds, e.g. @(14393) (left out = every build ticked on the Settings tab)
     #    Url            url: the link
     #    IndexUrl       index: the page that names the current version (HTML, a checksum list, a JSON answer)
     #    LinkRegex      index: over that page; group "version", and group "file" = the link unless FileUrl or FilePage gives it
     #    FileUrl        index: the link as a template ({version}) when the page names only the version
+    #    FileName       index: the name the file is kept under ({version}), where the link's own file name is the same for
+    #                   every version (Management Studio's vs_SSMS.exe is kept as vs_SSMS-22.13.0.exe)
     #    FilePage       index: a page of the file's own that holds the link ({version}); FilePageRegex (group "file") picks
     #                   it - for a link with a short-lived token; the page is read again just before the download
     #    ChecksumUrl    index, manual: where the vendor publishes the SHA256 ({version}, {file}, {url}); ChecksumRegex (group
@@ -40,6 +45,11 @@
     #    VersionFrom    name (VersionRegex on the file name) | msi (ProductVersion inside) | file (the exe's version)
     #    Signers        the O= of the Authenticode signer must START with one of these; a download signed by anyone
     #                   else is deleted.  The same Signers as the WinRM toolkit's package.
+    #    Unsigned       $true (never in quotes) for a product whose vendor does not sign its files: Signers is left out,
+    #                   and a file without a signature is kept on the SHA256 the vendor publishes alone - so ChecksumUrl
+    #                   is required, and a download with no published SHA256 is deleted.  A file that does carry a
+    #                   signature must carry a valid one.  The WinRM toolkit installs such a file only from a package
+    #                   registered with AllowUnsigned (the tick "Allow it unsigned" of its Register form).
     #    ReleaseNotes   the vendor's release notes, as a link shown in the details of a row (double-click) for a person
     #                   to open: {version}, {major}, {minor}, {patch} = the version and its first three parts;
     #                   {kb} / {kbnumber} = an update's KB5136487 / 5136487.  Left out = no link.  Never read by the tool.
@@ -47,7 +57,7 @@
     #
     #  CatalogProducts  the Update Catalog's name for each Windows build (the number before the dot in 17763.1234)
     # =================================================================
-    AsOf = '2026-11-16'
+    AsOf = '2026-12-14'
 
     Products = @(
         @{
@@ -67,6 +77,7 @@
             Classification = @('Security Updates', 'Updates')
             Exclude        = 'Preview|Dynamic Update'
             Monthly        = $true                 # one is released every month: an older month than there must be by now marks the row Stale
+            Ratings        = $true                 # what Microsoft's Security Update Guide says of each update of the month goes to patches\update-ratings.json
             FilePattern    = 'windows1*-kb*.msu'
             Signers        = @('Microsoft Corporation')
             ReleaseNotes   = 'https://support.microsoft.com/help/{kbnumber}'
@@ -132,9 +143,29 @@
             ReleaseNotes   = 'https://support.google.com/chrome/a/answer/7679408'
             Note           = 'An example of a fixed link: it always serves the current version. The file is kept as googlechromestandaloneenterprise64-<version>.msi (the version read from inside it), which the WinRM toolkit''s package pattern matches. Enable it when Chrome is part of the SOE.'
         }
+        @{
+            Id             = 'SSMS'
+            Name           = 'Management Studio 22 (installer only)'
+            Enabled        = $false
+            Source         = 'index'
+            Folder         = 'SQL Server Management Studio'
+            # the channel list of version 22, which Microsoft's installer reads itself: it names the newest release
+            IndexUrl       = 'https://aka.ms/ssms/22/release/channel'
+            LinkRegex      = '"productDisplayVersion":\s*"(?<version>\d+\.\d+(?:\.\d+)?)"'
+            # the installer link of Microsoft's install page: one link and one file name for every release
+            FileUrl        = 'https://aka.ms/ssms/22/release/vs_SSMS.exe'
+            FileName       = 'vs_SSMS-{version}.exe'
+            FilePattern    = 'vs_SSMS*.exe'
+            VersionFrom    = 'file'
+            Signers        = @('Microsoft Corporation')
+            ReleaseNotes   = 'https://learn.microsoft.com/en-us/ssms/release-notes'
+            Note           = 'THE INSTALLER ONLY - not a package the WinRM toolkit installs. From version 21 on Management Studio has no installer file that holds the product: vs_SSMS.exe (6 MB) starts the Visual Studio Installer, which fetches the packages. Microsoft''s channel list for version 22 names the newest release; the installer comes from the link of Microsoft''s install page and is kept as vs_SSMS-<version>.exe. The tool fetches it and checks its signature (no hash is published for it); it never runs it. For servers without internet a person runs it on a PC with internet - Microsoft''s page asks for administrator permissions - to build or refresh a layout folder (vs_SSMS.exe --layout), and that folder is carried across: https://learn.microsoft.com/en-us/ssms/install/create-offline. A newer version on this row means the layout is due. Not ticked: tick it where Management Studio is in use. Both addresses name the version line (22). Checked 2026-12-14 (SOURCES.md, section 8).'
+        }
 
         # ---- Software installed offline.  Sources, checksums and signers checked live on 2026-11-11 (SOURCES.md): every
-        #      installer was fetched once, its SHA256 matched what the vendor publishes, its signature was valid.
+        #      installer was fetched once, its SHA256 matched what the vendor publishes (Npcap publishes none), its
+        #      signature was valid.
+        #      7-Zip was checked the same way on 2026-12-14: its SHA256 matched, and it carries no signature (Unsigned).
         #      Folder = the folder under software\ - give the WinRM toolkit's package the same Folder. ----
         @{
             Id          = 'Edge'
@@ -264,6 +295,23 @@
             Signers       = @('Mozilla Corporation')
             ReleaseNotes  = 'https://www.firefox.com/en-US/firefox/{version}/releasenotes/'
             Note          = 'Mozilla''s version list names the current ESR (the release line for managed fleets); the file and its SHA256SUMS are in that release''s folder on archive.mozilla.org. For another language change en-US in FileUrl and ChecksumRegex.'
+        }
+        @{
+            Id            = 'SevenZip'
+            Name          = '7-Zip (x64 MSI)'
+            Enabled       = $false
+            Source        = 'index'
+            Folder        = '7-Zip'
+            # the author's release list on GitHub: the download page of 7-zip.org links these very files (checked 2026-12-14)
+            IndexUrl      = 'https://api.github.com/repos/ip7z/7zip/releases/latest'
+            LinkRegex     = '"browser_download_url":\s*"(?<file>https://github\.com/ip7z/7zip/releases/download/(?<version>\d+\.\d+)/7z\d+-x64\.msi)"'
+            ChecksumUrl   = 'https://api.github.com/repos/ip7z/7zip/releases/latest'
+            ChecksumRegex = '"name":\s*"{file}"(?s:.*?)"digest":\s*"sha256:(?<hash>[0-9a-f]{64})"'
+            FilePattern   = '7z*-x64.msi'
+            VersionFrom   = 'msi'
+            Unsigned      = $true                 # the author does not sign 7-Zip: the published SHA256 is the check
+            ReleaseNotes  = 'https://www.7-zip.org/history.txt'
+            Note          = 'NOT SIGNED. The author''s own releases on GitHub (ip7z/7zip), which the download page of 7-zip.org links; the release list gives the SHA256 of every file. 7-Zip''s installers carry no Authenticode signature, so the published SHA256 is the only proof that the file is the author''s: it is checked, and a file without it is deleted. Not ticked for that reason: tick it where 7-Zip is part of the SOE. The WinRM toolkit installs the file only from a package registered with the tick "Allow it unsigned". The MSI is taken (7z<version>-x64.msi, version 26.06 = 7z2606), not the .exe installer.'
         }
         @{
             Id          = 'SplunkUF'

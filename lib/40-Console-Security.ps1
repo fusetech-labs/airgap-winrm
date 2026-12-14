@@ -1,11 +1,13 @@
 ﻿# =====================================================================
-#  40-Console-Security.ps1  -  THE SECURITY CONSOLE (tab 3): ISM AUDIT
+#  40-Console-Security.ps1  -  THE SECURITY CONSOLE (tab 4): ISM AUDIT
 #  Airgap WinRM Toolkit  -  Copyright Fusetech
 #  SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # ---------------------------------------------------------------------
 #  What it does, per server, read-only:
-#    collectors  Status, Inventory, Agents, Settings (30-Console-Health.ps1)
-#                + SecurityPolicy (this file): auditpol and secedit output
+#    collectors  Status (05-WinRM.ps1), Inventory (20-Console-Patching.ps1),
+#                Agents, Settings (30-Console-Health.ps1), SecurityPolicy
+#                (this file: auditpol and secedit output), Gpo (13), Licensing
+#                (47), Roles (49), Directory (48)
 #    checks      data-driven one-value checks from data\security-settings.psd1
 #                (audit policy, account policy, security options, user rights,
 #                hardening keys) + code checks below (application control,
@@ -13,20 +15,30 @@
 #                accounts, event forwarding, OS support, patch timeframes)
 #                + "not assessable from the server" controls, listed honestly
 #    profile     security\profile.json: classification (which ISM controls
-#                apply), Essential Eight maturity target; internet-facing is per server (group-file line)
+#                apply), the framework shown (ASD Essentials or Essential
+#                Eight), the Essential Eight maturity target; internet-facing
+#                is per server (group-file line)
 #    tailoring   security\tailoring.json: risk decisions per check and scope
 #                (disable / downgrade / threshold) with reason, owner, dates
-#    lights      Red   = Fail inside the maturity target, or Severity High
+#    lights      Red   = Fail of Severity High; in the Essential Eight view
+#                        also a Fail at or below the maturity target
 #                Amber = other Fail, any Warn, or an overdue risk acceptance
 #                Green = Pass        Grey = not applicable / not assessable / accepted
-#  Views: by server, by control, raw settings, GPO recommendations
-#  (45-Security-Gpo.ps1), tailoring.  Report: all five.
+#  Pages: Servers, ASD Essentials, Controls, Server config, GPO
+#  recommendations (45-Security-Gpo.ps1), Tailoring, Security profile.
+#  Report: by server, by control, ASD Essentials (in that view), operating
+#  system updates, settings, GPO recommendations, tailoring in force.
 # =====================================================================
 
 # ---------------------------------------------------------------------
 #  REVIEW RECORD  -  40-Console-Security.ps1  (new in version 2)
 #  2026-10-22: AUDIT also runs the Group Policy collector (13-GroupPolicy.ps1);
 #  the GPO recommendations page, the details section and the report section.
+#  Full code review of version 2.5, 2026-12-11 (CR22, see CODE-REVIEW.md).  Changed here: CR22-02 the settings
+#  comparison, which builds its own rows, hands them to the sort of its headings (Update-GridSort).
+#  Full code review of version 2.5, 2026-12-14 (CR36, see CODE-REVIEW.md).  Changed here: CR36-01 the record of
+#  the status checks of a server whose status is taken out of the table is put by and handed to its next status
+#  check (Set-StatusVerifiedKept, Get-StatusVerifiedEarlier).
 # ---------------------------------------------------------------------
 #  HUMAN REVIEW  (fill in by hand and keep it in the file)
 #  Reviewer   : ________cf______________________   Date : __30-10-2026____________
@@ -39,7 +51,7 @@
 #  Catalogue, expected settings, profile, tailoring
 # ---------------------------------------------------------------------
 function Get-IsmCatalogue {
-    # Id -> @{ Id; Section; Topic; Rev; Updated; ML; NC; OS; P; S; TS; Text }  from data\ism-catalogue.psd1.
+    # Id -> @{ Id; Section; Topic; Rev; Updated; NC; OS; P; S; TS; Text }  from data\ism-catalogue.psd1.
     # Import-ToolData hands back the same object until the file changes; the lookup table is rebuilt only then.
     $d = Import-ToolData -Name 'ism-catalogue.psd1'
     if (-not $script:IsmCatalogue -or -not [object]::ReferenceEquals($script:IsmCatalogueSource, $d)) {
@@ -47,7 +59,7 @@ function Get-IsmCatalogue {
         $script:IsmCatalogueSource = $d
         if ($d) {
             foreach ($c in $d.Controls) { $script:IsmCatalogue[$c.Id] = $c }
-            # the ISM release the controls come from: the catalogue's Release, else read off its Source ("... (September 2026).xlsx")
+            # the ISM release the controls come from: the catalogue's Release, else read off its Source ("... (December 2026).xlsx")
             $rel = ''
             try { if ($d -is [hashtable]) { if ($d.ContainsKey('Release')) { $rel = [string]$d['Release'] } } elseif ($d.PSObject.Properties['Release']) { $rel = [string]$d.Release } } catch { $rel = '' }
             if (-not $rel -and [string]$d.Source -match '\(([A-Za-z]+ \d{4})\)') { $rel = $Matches[1] }
@@ -59,30 +71,57 @@ function Get-IsmCatalogue {
     return $script:IsmCatalogue
 }
 
+function Get-EssentialEightLevels {
+    # Id -> @{ Id; ML; Topic; Text } from data\essential-eight.psd1: the controls the ISM marked with an Essential Eight
+    # maturity level in the last release that carried the levels, with their text in that release.  Some have since
+    # been rescinded and are in no later catalogue.  $script:EssentialEightAsOf names the release ("September 2026").
+    $d = Import-ToolData -Name 'essential-eight.psd1'
+    if (-not $script:EssentialEightLevels -or -not [object]::ReferenceEquals($script:EssentialEightSource, $d)) {
+        $script:EssentialEightLevels = @{}
+        $script:EssentialEightSource = $d
+        $script:EssentialEightAsOf = 'no data'
+        if ($d) {
+            foreach ($c in $d.Controls) { $script:EssentialEightLevels[[string]$c.Id] = $c }
+            $script:EssentialEightAsOf = [string]$d.AsOf
+        }
+    }
+    return $script:EssentialEightLevels
+}
+
+function Get-EssentialEightAsOf {
+    # The ISM release the Essential Eight levels are taken from, for the pages and reports that show a level.
+    $null = Get-EssentialEightLevels
+    return [string]$script:EssentialEightAsOf
+}
+
 function Get-IsmRelease {
-    # The ISM release the catalogue - and so every Security check - is modelled on ("September 2026").  Named on the
-    # console, the pages and every security report (owner's ask 2026-11-09): a new ISM release means a new catalogue and
+    # The ISM release the catalogue - and so every Security check - is modelled on ("December 2026").  Named on the
+    # console, the pages and every security report: a new ISM release means a new catalogue and
     # code updates for the checks it adds or changes, and the reader must know which release a rating was made against.
     $null = Get-IsmCatalogue
     return [string]$script:IsmRelease
 }
 
 function Get-IsmCatalogueInfo {
-    # "ISM release September 2026 (1143 controls, catalogue generated 2026-10-19)" - the long form, for the reports
+    # "ISM release December 2026 (1179 controls, catalogue generated 2026-12-13)" - the long form, for the reports
     $null = Get-IsmCatalogue
     return [string]$script:IsmCatalogueInfo
 }
 
 function Get-IsmText {
+    # The control's text in the catalogue.  A control the ISM has rescinded that the Essential Eight file still holds
+    # answers with its last text, said to be that.
     param([string]$Id)
     $c = (Get-IsmCatalogue)[$Id]
     if ($c) { return $c.Text }
+    $old = (Get-EssentialEightLevels)[$Id]
+    if ($old) { return ('Rescinded from the ISM. In the ISM of {0} it read: {1}' -f (Get-EssentialEightAsOf), [string]$old.Text) }
     return ''
 }
 
 function Get-SecuritySettingsTable {
     # The entries become checks when the tool starts (Register-SecuritySettingChecks), so an edit to this file
-    # needs a restart to change the checks; the Settings view and the report read the current file.
+    # needs a restart to change the checks; the Server config page and the report read the current file.
     $d = Import-ToolData -Name 'security-settings.psd1'
     if ($d) { return $d }
     return @{ AsOf = 'n/a'; Settings = @() }
@@ -98,7 +137,7 @@ function Read-CachedJson {
     if (-not $script:JsonCache) { $script:JsonCache = @{} }
     $hit = $script:JsonCache[$Path]
     $now = [datetime]::UtcNow
-    # looked at on disk at most every 2 seconds: 500 servers x 112 checks would otherwise stat the file 56,000 times
+    # looked at on disk at most every 2 seconds: every check of every server would otherwise stat the file
     if ($hit -and ($now - $hit.Seen).TotalSeconds -lt 2) { return $hit.Object }
     $stamp = 'missing'
     if (Test-Path -LiteralPath $Path) { $stamp = [string](Get-Item -LiteralPath $Path).LastWriteTimeUtc.Ticks }
@@ -113,21 +152,51 @@ function Read-CachedJson {
 
 function Clear-JsonCache { $script:JsonCache = @{}; Clear-SecurityRowCache }
 
-function Clear-SecurityRowCache { Clear-CheckRowCache }   # the shared check-row cache in 10-Checks.ps1
+function Clear-SecurityRowCache { Clear-CheckRowCache -Console 'Security' }   # the Security console's part of the shared check-row cache in 10-Checks.ps1: the Health rows read neither the profile nor the tailoring
 
 function Get-SecurityProfile {
-    $p = Read-CachedJson -Path (Get-SecurityProfilePath) -Default { [pscustomobject]@{ classification = 'PROTECTED'; maturityTarget = 2; note = 'defaults - set the classification and the Essential Eight target on the Security profile tab of the Security console' } }
+    $p = Read-CachedJson -Path (Get-SecurityProfilePath) -Default { [pscustomobject]@{ classification = 'PROTECTED'; framework = 'Essentials'; maturityTarget = 2; note = 'defaults - set the classification and the framework on the Security profile tab of the Security console' } }
     # internet-facing is a per-server setting on the group-file line ("; class: internet-facing"), not part of the profile
     # a hand-trimmed file may lack a property: assigning it would throw ("property cannot be found"), so add what is missing
-    foreach ($pair in @(@('classification', 'PROTECTED'), @('maturityTarget', 2), @('note', ''))) { if (-not $p.PSObject.Properties[$pair[0]]) { $p | Add-Member -NotePropertyName $pair[0] -NotePropertyValue $pair[1] -Force } }
+    # framework: a profile saved before the choice existed takes the default, ASD Essentials
+    foreach ($pair in @(@('classification', 'PROTECTED'), @('framework', 'Essentials'), @('maturityTarget', 2), @('note', ''))) { if (-not $p.PSObject.Properties[$pair[0]]) { $p | Add-Member -NotePropertyName $pair[0] -NotePropertyValue $pair[1] -Force } }
     return $p
+}
+
+# The two frameworks the console can show, one at a time, and what the profile page calls them.
+$script:SecurityFrameworks = [ordered]@{ Essentials = 'ASD Essentials'; EssentialEight = 'Essential Eight' }
+
+function Get-SecurityFramework {
+    # 'Essentials' (ASD Essentials for enterprise IT: domains, actions, ratings - 44-Security-Essentials.ps1)
+    # or 'EssentialEight' (the maturity levels as the ISM last marked them, and a target level).  Anything else in a
+    # hand-edited profile reads as the default.
+    param($SecurityProfile = $null)
+    if (-not $SecurityProfile) { $SecurityProfile = Get-SecurityProfile }
+    if ([string]$SecurityProfile.framework -eq 'EssentialEight') { return 'EssentialEight' }
+    return 'Essentials'
+}
+
+function Get-SecurityFrameworkText {
+    # The framework in force in words, for a status line, a fact of a page or a note of a report:
+    # "ASD Essentials (October 2026)" or "Essential Eight, target Maturity Level 2 (levels as marked in the ISM of September 2026)".
+    param($SecurityProfile = $null)
+    if (-not $SecurityProfile) { $SecurityProfile = Get-SecurityProfile }
+    if ((Get-SecurityFramework -SecurityProfile $SecurityProfile) -eq 'EssentialEight') { return ('Essential Eight, target Maturity Level {0} (levels as marked in the ISM of {1})' -f (Get-MaturityTarget), (Get-EssentialEightAsOf)) }
+    return ('ASD Essentials ({0})' -f [string](Get-AsdEssentials).AsOf)
+}
+
+function Get-SecurityChecks {
+    # The Security checks of the framework in force.  A check that cites no control of today's ISM and stands for a
+    # rescinded Essential Eight control alone (New-Check -E8 with no -Ism) is part of the Essential Eight view only.
+    if ((Get-SecurityFramework) -eq 'EssentialEight') { return @(Get-Checks -Console 'Security') }
+    return @(Get-Checks -Console 'Security' | Where-Object { @($_.Ism).Count -gt 0 -or @($_.E8).Count -eq 0 })
 }
 
 function Save-SecurityProfile {
     param($SecurityProfile)
     # the cached object was edited in place, so the cache is dropped whether or not the write succeeds
     try { Save-ToolJson -Object $SecurityProfile -Path (Get-SecurityProfilePath) } finally { Clear-JsonCache }
-    Write-PatchLog ("Security profile saved by {0}: classification {1}, Essential Eight target ML{2}" -f (Get-OperatorIdentity), $SecurityProfile.classification, $SecurityProfile.maturityTarget) 'OK'
+    Write-PatchLog ("Security profile saved by {0}: classification {1}, framework {2}" -f (Get-OperatorIdentity), $SecurityProfile.classification, (Get-SecurityFrameworkText -SecurityProfile $SecurityProfile)) 'OK'
 }
 
 function Get-ClassificationColumn {
@@ -145,7 +214,7 @@ function Get-ClassificationColumn {
 
 function Get-ServerClass {
     # The class in force: the server's own "; class:" entry on its group-file line, else the group's "# class:" directive.
-    # 'internet-facing' switches on the shorter patch timeframe and ML2 application control; anything else is a member.
+    # 'internet-facing' switches on the shorter patch timeframes and its own application control check; anything else is a member.
     param([string]$Name)
     return (Get-ServerAttribute -Name $Name -Key 'class')
 }
@@ -230,6 +299,7 @@ function Get-TailoredExpected {
 #          Sec:<name>=<value>           secedit [System Access]
 #          Right:<privilege>=<sids>     secedit [Privilege Rights]
 #          Reg:<leaf>=<value>           secedit [Registry Values]
+#          LegacyAudit:<name>=<value>   secedit [Event Audit]
 # ---------------------------------------------------------------------
 $script:RemoteSecurityPolicyScript = {
     $ErrorActionPreference = 'Continue'
@@ -280,7 +350,7 @@ function Invoke-SecurityAudit {
     Get-ServerSecurityPolicy -ComputerName $ComputerName | Out-Null
     Get-ServerGpo -ComputerName $ComputerName | Out-Null   # which GPO sets what: the GPO recommendations page (45-Security-Gpo.ps1)
     Get-ServerLicensing -ComputerName $ComputerName | Out-Null   # activation, KMS, RD Licensing CALs, RD Session Hosts: the SEC-LIC checks (47-Licensing.ps1; reported by the Software console)
-    Get-ServerRoles -ComputerName $ComputerName | Out-Null       # SQL Server and Certificate Services, where a server has them: the SEC-SQL and SEC-CA checks (49-ServerRoles.ps1)
+    Get-ServerRoles -ComputerName $ComputerName | Out-Null       # SQL Server, Certificate Services and DNS Server, where a server has them: the SEC-SQL, SEC-CA and SEC-DNS checks (49-ServerRoles.ps1)
     Get-ServerDirectory -ComputerName $ComputerName | Out-Null   # the domain controllers among them, and the domain on its PDC emulator: the SEC-ADC and SEC-AD checks (48-Directory.ps1)
     Clear-SecurityRowCache
 }
@@ -512,7 +582,7 @@ New-Check -Id 'SEC-OS-08' -Console 'Security' -Group 'Operating system' -Title '
         if ($major -in 26100, 20348) { return (Pass "build $major is Server 2025 or 2022 (latest / previous release)") }
         if ($major -gt 0) { return (Fail "build $major is older than the previous Server release (2022)") }
         return (Warn 'the Windows build could not be read')   # "could not be read": not counted as non-compliant (R6-E-M2)
-    } -Fix 'ISM-1407 (ML3): run the latest or the previous release of the operating system. Plan the migration.'
+    } -Fix 'ISM-1407: run the latest or the previous release of the operating system. Plan the migration.'
 
 New-Check -Id 'SEC-OS-09' -Console 'Security' -Group 'Operating system' -Title 'Internet Explorer 11 disabled or removed' -Ism 'ISM-1654' -ML 1 -Severity 'Medium' -Needs 'Settings' `
     -Test {
@@ -525,7 +595,8 @@ New-Check -Id 'SEC-OS-09' -Console 'Security' -Group 'Operating system' -Title '
     } -Fix 'Disable-WindowsOptionalFeature -Online -FeatureName Internet-Explorer-Optional-amd64  or GPO: Admin Templates > Windows Components > Internet Explorer > Disable Internet Explorer 11 as a standalone browser = Enabled'
 
 function Get-AppControlState {
-    # Shared by the application-control checks: @{ Mode = 'Enforced'|'Audit'|'None'; Text; Scripts; Installers; Logs }
+    # Shared by the application-control checks: @{ Mode = 'Enforced'|'Audit'|'None'|'Unknown'; Text; Scripts;
+    # Installers; Logs }
     param($c)
     $exe = [string]$c.S['AppLocker.Exe']; $msi = [string]$c.S['AppLocker.Msi']; $scr = [string]$c.S['AppLocker.Script']; $dll = [string]$c.S['AppLocker.Dll']
     $umci = [string]$c.S['DeviceGuard.UsermodeCodeIntegrity']
@@ -550,7 +621,7 @@ New-Check -Id 'SEC-AC-01' -Console 'Security' -Group 'Application control' -Titl
 
 New-Check -Id 'SEC-AC-02' -Console 'Security' -Group 'Application control' -Title 'Application control on servers' -Ism 'ISM-1656' -ML 3 -Severity 'Medium' -Needs 'Settings' `
     -Test { param($c) $s = Get-AppControlState $c; if ($s.Mode -eq 'Unknown') { return (Warn $s.Text) }; if ($s.Mode -eq 'Enforced') { return (Pass $s.Text) }; if ($s.Mode -eq 'Audit') { return (Warn $s.Text) }; return (Fail "no application control enforced: $($s.Text)") } `
-    -Fix 'AppLocker or WDAC enforced (see SEC-AC-01). ML3 requires it on non-internet-facing servers too.'
+    -Fix 'AppLocker or WDAC enforced (see SEC-AC-01). ISM-1656 asks for it on the servers that are not internet-facing too.'
 
 New-Check -Id 'SEC-AC-03' -Console 'Security' -Group 'Application control' -Title 'Application control covers scripts and installers' -Ism 'ISM-1657' -ML 1 -Severity 'Medium' -Needs 'Settings' `
     -Test { param($c) $s = Get-AppControlState $c; if ($s.Mode -eq 'Unknown') { return (Warn $s.Text) }; if ($s.Mode -eq 'None') { return (Fail 'no application control at all') }; if ($s.Scripts -and $s.Installers) { return (Pass "scripts and installers covered ($($s.Mode))") }; return (Fail "scripts covered: $($s.Scripts), installers covered: $($s.Installers) - $($s.Text)") } `
@@ -617,7 +688,8 @@ New-Check -Id 'SEC-CRD-02' -Console 'Security' -Group 'Credentials' -Title 'Loca
         if ($raw -like 'ERROR:*') { return (Warn ('the Administrators group could not be read - ' + $raw.Substring(7).Trim())) }
         $members = @(($raw -split ';') | ForEach-Object { $_.Trim() } | Where-Object { $_ })
         if ($members.Count -eq 0) { return (Warn 'the members of the Administrators group could not be read (the group always holds at least the built-in Administrator)') }   # "could not be read": kept out of the compliance figures (Test-UnreadEvidence)
-        # judged on the name after the last backslash: net.exe prints NT AUTHORITY\Authenticated Users, CORP\Domain Computers ...
+        # judged on the name after the last backslash: the collector gives NT AUTHORITY\Authenticated Users,
+        # CORP\Domain Computers ...
         $broad = @('Everyone', 'Authenticated Users', 'Users', 'Domain Users', 'Domain Computers', 'INTERACTIVE', 'NETWORK', 'ANONYMOUS LOGON', 'Guests', 'Domain Guests')
         $bad = @($members | Where-Object { $broad -contains ($_ -split '\\')[-1] })
         if ($bad.Count -gt 0) { return (Fail "broad groups in Administrators: $($bad -join ', ') (all members: $($members -join ', '))") }
@@ -839,54 +911,456 @@ New-Check -Id 'SEC-LOG-01' -Console 'Security' -Group 'Logging' -Title 'Security
         $agents = @(); if ($c.Agents -and $c.Agents.Reachable) { $agents = Get-AgentRows -Server $c.Server }
         $fwd = @($agents | Where-Object { $_.Installed -and $_.Running -and $_.Name -match 'Splunk|Monitoring Agent' })
         if ($fwd.Count -gt 0) { return (Pass (($fwd | ForEach-Object { "$($_.Name) running" }) -join ', ')) }
-        if (-not $c.Agents -or -not $c.Agents.Reachable) { return (Warn 'no Windows Event Forwarding subscription, and the agents were not read - a forwarding agent cannot be ruled out (R6-E-M4)') }
+        # the toolkit's own task (Task Scheduler on the Commands tab), as its last check found it: running, connected and
+        # reading the Security log is evidence; sending by UDP is not, because nothing tells whether an event arrives
+        $task = Get-TaskForwardingEvidence -Server $c.Server
+        if ($task.Kind -eq 'pass') { return (Pass $task.Text) }
+        if (-not $c.Agents -or -not $c.Agents.Reachable) { return (Warn 'no Windows Event Forwarding subscription, and the agents were not read - a forwarding agent cannot be ruled out') }
+        if ($task.Kind -eq 'warn') { return (Warn $task.Text) }
         return (Fail 'no Windows Event Forwarding subscription and no forwarding agent detected')
-    } -Fix 'Configure Windows Event Forwarding (GPO: Event Forwarding > Configure target Subscription Manager) or install the SIEM forwarder; add its detection rule to data\soe-agents.psd1.'
+    } -Fix 'Configure Windows Event Forwarding (GPO: Event Forwarding > Configure target Subscription Manager), install the SIEM forwarder (add its detection rule to data\soe-agents.psd1), or send the events with the toolkit''s own task (Commands tab > Task Scheduler...).'
 
 New-Check -Id 'SEC-LOG-05' -Console 'Security' -Group 'Logging' -Title 'Time service uses the domain or an NTP source' -Ism 'ISM-0988' -Severity 'Low' -Needs 'Settings' `
     -Test { param($c) $t = [string]$c.S['Time.Type']; if ($t -in 'NT5DS', 'NTP', 'AllSync') { return (Pass "W32Time type $t, source $($c.S['Time.Source'])") }; return (Warn "W32Time type '$t' (expected NT5DS for domain members or NTP)") } `
     -Fix 'w32tm /config /syncfromflags:domhier /update ; the Health console checks the actual offset.'
 
-New-Check -Id 'SEC-PAT-01' -Console 'Security' -Group 'Patching' -Title 'Operating system patches applied within the ISM timeframe' -Ism 'ISM-1694', 'ISM-1695' -ML 1 -Severity 'High' -Needs 'Status' `
+function Get-KnownUpdates {
+    # Every Windows cumulative update known for a build, the newest first.  Two places name them: the update ratings
+    # the Download Toolkit carried across (patches\update-ratings.json, Get-UpdateRatings) and the entry kept by hand in
+    # data\product-patches.psd1.  Each update: KB, UBR (the build number it brings), Released (the day), Source - and,
+    # where the vendor's rating of it is known, Critical, Exploited and Rated (Get-PatchRating reads them).  An update
+    # both places name is taken from the carried file.
+    param([int]$Major)
+    $out = @(); $seen = @{}
+    foreach ($u in @((Get-UpdateRatings).Updates | Where-Object { [int]$_.Build -eq $Major })) { $seen[[string]$u.KB] = $true; $out += $u }
+    $pp = Import-ToolData -Name 'product-patches.psd1'
+    if ($pp) {
+        foreach ($e in @($pp.Windows | Where-Object { $_ -and [int]$_.Build -eq $Major })) {
+            if (-not $e.KB -or [int]$e.UBR -le 0 -or [string]$e.Released -notmatch '^\d{4}-\d{2}-\d{2}$' -or $seen.ContainsKey(([string]$e.KB).ToUpper())) { continue }
+            $o = [ordered]@{ Build = $Major; KB = ([string]$e.KB).ToUpper(); UBR = [int]$e.UBR; Released = [string]$e.Released; Source = 'data\product-patches.psd1' }
+            if ($e.ContainsKey('Critical') -and $e.ContainsKey('Exploited')) { $o['Critical'] = [bool]$e.Critical; $o['Exploited'] = [bool]$e.Exploited; $o['Rated'] = [string]$e.Rated }
+            $out += [pscustomobject]$o
+        }
+    }
+    return @($out | Sort-Object @{ Expression = { [int]$_.UBR }; Descending = $true })
+}
+
+function Get-PatchReference {
+    # What is known for a server's build: @{ Build (the server's, "20348.5622"); Major; Ubr; AsOf (the day
+    # data\product-patches.psd1 was kept up to); Written (when the carried ratings were written); Known (every update
+    # known for the build, the newest first); Ref (the newest, or $null); Missing (the known updates the server is
+    # below, the one released first at the head) }.
+    param([string]$Build)
+    $parts = $Build -split '\.'
+    $major = 0; $ubr = 0; [void][int]::TryParse($parts[0], [ref]$major); if ($parts.Count -gt 1) { [void][int]::TryParse($parts[1], [ref]$ubr) }
+    $pp = Import-ToolData -Name 'product-patches.psd1'
+    $asOf = ''; if ($pp) { $asOf = [string]$pp.AsOf }
+    $known = @(Get-KnownUpdates -Major $major)
+    $ref = $null; if ($known.Count -gt 0) { $ref = $known[0] }
+    $missing = @($known | Where-Object { [int]$_.UBR -gt $ubr } | Sort-Object @{ Expression = { [string]$_.Released } }, @{ Expression = { [int]$_.UBR } })
+    return @{ Build = $Build; Major = $major; Ubr = $ubr; AsOf = $asOf; Written = [string](Get-UpdateRatings).Written; Known = $known; Ref = $ref; Missing = $missing }
+}
+
+function Get-PatchUnknownText {
+    # Why a build cannot be judged: neither place names a cumulative update for it
+    param($Reference)
+    $carried = 'patches\update-ratings.json has none'
+    if ($Reference.Written) { $carried = ('patches\update-ratings.json (written {0}) has none' -f $Reference.Written) }
+    elseif (-not (Test-Path -LiteralPath (Get-UpdateRatingsPath))) { $carried = 'no patches\update-ratings.json has come across from the Download Toolkit' }
+    return ('no cumulative update is known for build {0}: {1}, and data\product-patches.psd1 (as of {2}) has none' -f $Reference.Major, $carried, $Reference.AsOf)
+}
+
+function Get-PatchRating {
+    # What the vendor says of an update, where it is known: @{ Critical; Exploited; Read; Text } - Critical = the vendor
+    # rates a vulnerability it fixes critical, Exploited = the vendor reports one as exploited, Read = the day that was
+    # read, Text = the same in words.  $null unless the update carries both words: the rating is not known here.
+    param($Reference)
+    if (-not $Reference) { return $null }
+    $has = { param($k) if ($Reference -is [hashtable]) { $Reference.ContainsKey($k) } else { [bool]$Reference.PSObject.Properties[$k] } }
+    if (-not (& $has 'Critical') -or -not (& $has 'Exploited')) { return $null }
+    $read = ''; if (& $has 'Rated') { $read = [string]$Reference.Rated }
+    $critical = [bool]$Reference.Critical; $exploited = [bool]$Reference.Exploited
+    $kb = [string]$Reference.KB
+    if ((& $has 'Vulnerabilities') -and [int]$Reference.Vulnerabilities -gt 0) {
+        # the carried file counts them: "60 of the 690 vulnerabilities KB5133464 fixes critical and reports 1 as exploited (CVE-...)"
+        $ids = @(); if (& $has 'ExploitedIds') { $ids = @($Reference.ExploitedIds | Where-Object { $_ }) }
+        $named = ''; if ($ids.Count -gt 0) { $named = ' (' + (Format-NameList -Names $ids -Max 3) + ')' }
+        $count = { param($n) if ([int]$n -eq 0) { 'none' } else { [string][int]$n } }
+        if ([int]$Reference.Vulnerabilities -eq 1) { $text = ('the vendor rates the one vulnerability {0} fixes {1} and reports it {2}{3}' -f $kb, $(if ($critical) { 'critical' } else { 'not critical' }), $(if ($exploited) { 'as exploited' } else { 'not as exploited' }), $named) }
+        else { $text = ('the vendor rates {0} of the {1} vulnerabilities {2} fixes critical and reports {3} as exploited{4}' -f (& $count $Reference.Critical), [int]$Reference.Vulnerabilities, $kb, (& $count $Reference.Exploited), $named) }
+    } else {
+        $word = 'neither critical nor exploited'
+        if ($critical -and $exploited) { $word = 'critical and exploited' } elseif ($critical) { $word = 'critical' } elseif ($exploited) { $word = 'exploited' }
+        $text = ('the vendor rates {0} {1}' -f $kb, $word)
+    }
+    if ($read) { $text = 'as read on ' + $read + ' ' + $text }
+    return @{ Critical = $critical; Exploited = $exploited; Read = $read; Text = $text }
+}
+
+function Get-PatchLimit {
+    # The time the ISM gives to patch a server, by what is known of the vulnerability: @{ Hours; Rule }.  A working
+    # exploit: 48 hours, 24 on an internet-facing server; critical: seven days, 48 hours; otherwise two weeks, seven
+    # days.  -Rating $null (the vendor's rating is not known) gives the last.
+    param($Rating, [bool]$Facing)
+    if ($Rating -and $Rating.Exploited) {
+        if ($Facing) { return @{ Hours = 24; Rule = '24 hours (ISM-2185, exploited, internet-facing)' } }
+        return @{ Hours = 48; Rule = '48 hours (ISM-2186, exploited)' }
+    }
+    if ($Rating -and $Rating.Critical) {
+        if ($Facing) { return @{ Hours = 48; Rule = '48 hours (ISM-2187, critical, internet-facing)' } }
+        return @{ Hours = 168; Rule = 'seven days (ISM-2188, critical)' }
+    }
+    if ($Facing) { return @{ Hours = 168; Rule = 'seven days (ISM-2189, internet-facing)' } }
+    return @{ Hours = 336; Rule = 'two weeks (ISM-2190)' }
+}
+
+function Get-PatchReleaseTime {
+    # The moment an update is out for certain.  The reference data has the day of release, not the hour, so the count
+    # starts at the end of that day in the vendor's own time (Microsoft dates its releases in US Pacific time): a
+    # timeframe counted from here has run out whatever the hour was.
+    param([string]$Released)
+    $day = [datetime]::ParseExact($Released, 'yyyy-MM-dd', [System.Globalization.CultureInfo]::InvariantCulture)
+    return [datetime]::SpecifyKind($day.AddDays(1).AddHours(8), [System.DateTimeKind]::Utc)
+}
+
+function Get-PatchHoursOut {
+    # The hours an update has been out for certain (Get-PatchReleaseTime), until now or until -At
+    param([string]$Released, $At = $null)
+    $until = (Get-Date).ToUniversalTime(); if ($At -is [datetime]) { $until = $At.ToUniversalTime() }
+    return [double]($until - (Get-PatchReleaseTime -Released $Released)).TotalHours
+}
+
+function Get-PatchDaysOut {
+    # The days since the day of release, for the evidence text ("9 days ago"); -At: until that moment instead of now
+    param([string]$Released, $At = $null)
+    $until = Get-Date; if ($At -is [datetime]) { $until = $At }
+    return [int][math]::Floor(($until - [datetime]::ParseExact($Released, 'yyyy-MM-dd', [System.Globalization.CultureInfo]::InvariantCulture)).TotalDays)
+}
+
+function Get-PatchMissingText {
+    # One update a server lacks, in words: "KB5134640 released 2026-12-08, 5 days ago, not installed (build 17763.9245)".
+    # -Reference: when it lacks later ones too, that is added with the newest of them.
+    param($Update, [string]$Build, [string]$Word = 'not installed', $Reference = $null)
+    $text = ('{0} released {1}, {2} days ago, {3} (build {4})' -f $Update.KB, $Update.Released, (Get-PatchDaysOut -Released ([string]$Update.Released)), $Word, $Build)
+    if ($Reference -and @($Reference.Missing).Count -gt 1) {
+        $later = @($Reference.Missing | Where-Object { [string]$_.KB -ne [string]$Update.KB }).Count
+        if ($later -gt 0 -and [string]$Reference.Ref.KB -ne [string]$Update.KB) { $text += ('; {0} later update(s) are missing too, the newest {1}' -f $later, $Reference.Ref.KB) }
+    }
+    return $text
+}
+
+function Update-StatusVerified {
+    # A status check that reads a build at or above the one an update brings has verified that the update is in effect;
+    # one that reads a lower build has shown that it is not.  Both are kept with the status, one line per known update:
+    # "KB|UBR|first read in effect|last read missing" (each a time yyyy-MM-dd HH:mm:ss, or empty).  The lines are
+    # carried from one status check to the next (-Earlier: the lines of the status this one replaces), so the first
+    # check that read an update in effect, and the last one before it that read it missing, outlast later checks.  An
+    # update the server is below again (it was removed) starts over.  The 24 newest are kept.
+    param($Status, [string[]]$Earlier = @())
+    if (-not $Status -or -not $Status.Reachable -or -not $Status.Build) { return }
+    $parts = ([string]$Status.Build) -split '\.'
+    $major = 0; $ubr = 0
+    if ($parts.Count -lt 2 -or -not [int]::TryParse($parts[0], [ref]$major) -or -not [int]::TryParse($parts[1], [ref]$ubr)) { return }
+    $had = @{}
+    foreach ($l in @($Earlier)) {
+        $f = ([string]$l) -split '\|'; $was = 0
+        if ($f.Count -ge 3 -and $f[0] -and [int]::TryParse($f[1], [ref]$was)) { $had[$f[0].ToUpper()] = @{ Brings = $was; First = [string]$f[2]; Below = $(if ($f.Count -ge 4) { [string]$f[3] } else { '' }) } }
+    }
+    $when = Get-Date; if ($Status.Checked -is [datetime]) { $when = $Status.Checked }
+    $now = $when.ToString('yyyy-MM-dd HH:mm:ss')
+    $lines = @{}
+    # the line of an update the reference data no longer names stays while the server is at or above it
+    foreach ($kb in @($had.Keys)) { if ($had[$kb].First -and $had[$kb].Brings -le $ubr) { $lines[$kb] = $had[$kb] } }
+    foreach ($u in @(Get-KnownUpdates -Major $major)) {
+        $kb = ([string]$u.KB).ToUpper()
+        $line = @{ Brings = [int]$u.UBR; First = ''; Below = '' }
+        if ($had.ContainsKey($kb)) { $line.First = $had[$kb].First; $line.Below = $had[$kb].Below }
+        if ([int]$u.UBR -le $ubr) { if (-not $line.First) { $line.First = $now } }
+        else { $line.First = ''; $line.Below = $now }
+        $lines[$kb] = $line
+    }
+    $keep = @($lines.Keys | Sort-Object { [int]$lines[$_].Brings } -Descending | Select-Object -First 24 | ForEach-Object { '{0}|{1}|{2}|{3}' -f $_, [int]$lines[$_].Brings, $lines[$_].First, $lines[$_].Below })
+    $Status | Add-Member -NotePropertyName Verified -NotePropertyValue $keep -Force
+}
+
+$script:StatusVerifiedKept = @{}   # server -> the lines of a status that was taken out of the table (Set-StatusVerifiedKept)
+
+function Set-StatusVerifiedKept {
+    # A status that is taken out of the table - a reboot was sent, and what it said of the server no longer holds -
+    # takes its record of the status checks with it.  The lines are kept here until the next status check of the
+    # server carries them on (Get-StatusVerifiedEarlier).
+    param([string]$Server, $Status)
+    if (-not $Server -or -not $Status -or -not $Status.PSObject.Properties['Verified']) { return }
+    $lines = @($Status.Verified | Where-Object { $_ })
+    if ($lines.Count -gt 0) { $script:StatusVerifiedKept[$Server] = $lines }
+}
+
+function Get-StatusVerifiedEarlier {
+    # The lines the next status of a server takes over (Update-StatusVerified -Earlier): those of the status the
+    # table holds, else those kept when its status was taken out of the table.
+    param([string]$Server)
+    $had = $script:ServerStatus[$Server]
+    if ($had -and $had.PSObject.Properties['Verified']) { return @($had.Verified) }
+    if ($Server -and $script:StatusVerifiedKept.ContainsKey($Server)) { return @($script:StatusVerifiedKept[$Server]) }
+    return @()
+}
+
+function Get-PatchVerified {
+    # What the status checks on record say of one update the server has: @{ When (the first check that read the server
+    # at or above it); Kept (the status carries a line for the update, Update-StatusVerified); Below (the last check
+    # before that which still read the server below it, or $null: none is on record) }.  Without a line, the check
+    # that read the status the tool holds now is the first it knows of.  $null when the status has no time.
+    param($Status, $Update)
+    if (-not $Status -or -not $Update) { return $null }
+    $inv = [System.Globalization.CultureInfo]::InvariantCulture
+    if ($Status.PSObject.Properties['Verified']) {
+        foreach ($l in @($Status.Verified)) {
+            $f = ([string]$l) -split '\|'
+            if ($f.Count -lt 3 -or $f[0] -ine [string]$Update.KB -or -not $f[2]) { continue }
+            $below = $null
+            if ($f.Count -ge 4 -and $f[3]) { try { $below = [datetime]::ParseExact($f[3], 'yyyy-MM-dd HH:mm:ss', $inv) } catch { $below = $null } }
+            try { return @{ When = [datetime]::ParseExact($f[2], 'yyyy-MM-dd HH:mm:ss', $inv); Kept = $true; Below = $below } } catch { }
+        }
+    }
+    if ($Status.PSObject.Properties['Checked'] -and $Status.Checked -is [datetime]) { return @{ When = $Status.Checked; Kept = $false; Below = $null } }
+    return $null
+}
+
+function Get-KnownUpdatesSourceText {
+    # Where the cumulative updates the checks go by are known from, in one sentence (a page's note, the report's notes)
+    $have = Get-UpdateRatings
+    $pp = Import-ToolData -Name 'product-patches.psd1'
+    $asOf = ''; if ($pp) { $asOf = [string]$pp.AsOf }
+    if ($have.Written) { return ('What the vendor says of each cumulative update is from patches\update-ratings.json (the Download Toolkit wrote it on {0}, from Microsoft''s Security Update Guide and the Update Catalog); an update it does not name is from data\product-patches.psd1 (as of {1}).' -f $have.Written, $asOf) }
+    return ('No patches\update-ratings.json has come across from the Download Toolkit: the cumulative updates known are those of data\product-patches.psd1 (as of {0}).' -f $asOf)
+}
+
+function Get-KnownUpdateCells {
+    # What is known of one cumulative update, as the cells of a table: KB, Released, Brings (the build it brings), and
+    # what the vendor says of it - counts where the carried file has them, yes / no where only the words are known
+    param($Update, [int]$Major)
+    $cells = [ordered]@{ KB = [string]$Update.KB; Released = [string]$Update.Released; Brings = ('{0}.{1}' -f $Major, [int]$Update.UBR); 'Vulnerabilities fixed' = 'not known'; 'Rated critical' = 'not known'; 'Reported exploited' = 'not known'; 'Rating read' = '-' }
+    $rating = Get-PatchRating -Reference $Update
+    if (-not $rating) { return $cells }
+    if ($Update.PSObject.Properties['Vulnerabilities'] -and [int]$Update.Vulnerabilities -gt 0) {
+        $ids = @($Update.ExploitedIds | Where-Object { $_ })
+        $cells['Vulnerabilities fixed'] = [string][int]$Update.Vulnerabilities
+        $cells['Rated critical'] = [string][int]$Update.Critical
+        $cells['Reported exploited'] = [string][int]$Update.Exploited + $(if ($ids.Count -gt 0) { ' (' + (Format-NameList -Names $ids -Max 3) + ')' } else { '' })
+    } else {
+        $cells['Vulnerabilities fixed'] = 'not counted'
+        $cells['Rated critical'] = $(if ($rating.Critical) { 'yes' } else { 'no' })
+        $cells['Reported exploited'] = $(if ($rating.Exploited) { 'yes' } else { 'no' })
+    }
+    if ($rating.Read) { $cells['Rating read'] = [string]$rating.Read }
+    return $cells
+}
+
+function Get-KnownUpdateRows {
+    # The table of a server's page (O/S Patching): every cumulative update known for its build, the newest first -
+    # whether the server has it, what the vendor says of it, and what the status checks on record read of it
+    # (Update-StatusVerified).
+    param($Status)
+    if (-not $Status -or -not $Status.Reachable -or -not $Status.Build) { return @() }
+    $p = Get-PatchReference -Build ([string]$Status.Build)
+    $record = @{}
+    if ($Status.PSObject.Properties['Verified']) { foreach ($l in @($Status.Verified)) { $f = ([string]$l) -split '\|'; if ($f.Count -ge 3 -and $f[0]) { $record[$f[0].ToUpper()] = $f } } }
+    $minute = { param($t) if ($t -and ([string]$t).Length -ge 16) { ([string]$t).Substring(0, 16) } else { '-' } }
+    return @($p.Known | ForEach-Object {
+        $cells = Get-KnownUpdateCells -Update $_ -Major $p.Major
+        $has = ([int]$_.UBR -le $p.Ubr)
+        $f = $record[([string]$_.KB).ToUpper()]
+        $row = [ordered]@{ Light = $(if ($has) { 'Green' } else { 'Amber' }); 'On this server' = $(if ($has) { 'In effect' } else { 'Missing' }) }
+        foreach ($k in $cells.Keys) { $row[$k] = $cells[$k] }
+        $row['First read in effect'] = $(if ($f) { & $minute $f[2] } else { '-' })
+        $row['Last read missing'] = $(if ($f -and $f.Count -ge 4) { & $minute $f[3] } else { '-' })
+        $row['Known from'] = [string]$_.Source
+        [pscustomobject]$row
+    })
+}
+
+function Get-KnownUpdateReportRows {
+    # The report's table: every cumulative update known for the builds these servers run, with how many of the
+    # servers have it and how many lack it
+    param([string[]]$Servers)
+    $builds = @{}
+    foreach ($s in @($Servers)) {
+        $st = $script:ServerStatus[$s]
+        if (-not $st -or -not $st.Reachable -or -not $st.Build) { continue }
+        $p = Get-PatchReference -Build ([string]$st.Build)
+        if ($p.Major -le 0) { continue }
+        if (-not $builds.ContainsKey($p.Major)) { $builds[$p.Major] = @() }
+        $builds[$p.Major] += $p.Ubr
+    }
+    $rows = @()
+    foreach ($major in @($builds.Keys | Sort-Object)) {
+        foreach ($u in @(Get-KnownUpdates -Major $major)) {
+            $cells = Get-KnownUpdateCells -Update $u -Major $major
+            $row = [ordered]@{ Build = [string]$major }
+            foreach ($k in $cells.Keys) { $row[$k] = $cells[$k] }
+            $row['Servers in effect'] = @($builds[$major] | Where-Object { $_ -ge [int]$u.UBR }).Count
+            $row['Servers missing'] = @($builds[$major] | Where-Object { $_ -lt [int]$u.UBR }).Count
+            $row['Known from'] = [string]$u.Source
+            $rows += [pscustomobject]$row
+        }
+    }
+    return $rows
+}
+
+New-Check -Id 'SEC-PAT-01' -Console 'Security' -Group 'Patching' -Title 'Operating system updates installed within two weeks (seven days if internet-facing)' -Ism 'ISM-2189', 'ISM-2190' -Severity 'High' -Needs 'Status' `
+    -Why 'The ISM counts the time to patch from the day the update is released: two weeks for a server (ISM-2190), seven days for an internet-facing one (ISM-2189), where the vulnerability is not critical and no exploit is known. The time is counted for the oldest update the server lacks. A shorter time applies to a critical or exploited vulnerability; SEC-PAT-03 judges that where the vendor''s rating is known.' `
     -Test {
         param($c)
-        $parts = $c.Status.Build -split '\.'
-        $major = 0; $ubr = 0; [void][int]::TryParse($parts[0], [ref]$major); if ($parts.Count -gt 1) { [void][int]::TryParse($parts[1], [ref]$ubr) }
-        $pp = Import-ToolData -Name 'product-patches.psd1'
-        $ref = $null; if ($pp) { $ref = @($pp.Windows | Where-Object { [int]$_.Build -eq $major }) | Select-Object -First 1 }
-        if (-not $ref -or -not $ref.Released -or [int]$ref.UBR -le 0) { return (NotAssessable "no reference cumulative update for build $major in data\product-patches.psd1 (as of $($pp.AsOf))") }
-        if ($ubr -ge [int]$ref.UBR) { return (Pass "build $($c.Status.Build) is at or above $($ref.KB) ($($ref.Released))") }
-        $days = [int]((Get-Date) - [datetime]::ParseExact($ref.Released, 'yyyy-MM-dd', $null)).TotalDays
-        $class = Get-ServerClass -Name $c.Server
-        # the check judges the two timeframes it can tell from a date: one month and two weeks.  The 48 hours the ISM sets where
-        # the vendor rates a vulnerability critical or an exploit exists (ISM-1696, ISM-1877) need that rating: named, not judged, not cited
+        $p = Get-PatchReference -Build ([string]$c.Status.Build)
+        $ref = $p.Ref
+        if (-not $ref) { return (NotAssessable (Get-PatchUnknownText -Reference $p)) }
+        if ($p.Ubr -ge [int]$ref.UBR) { return (Pass "build $($c.Status.Build) is at or above $($ref.KB) ($($ref.Released))") }
+        $old = $p.Missing[0]
+        $limit = Get-PatchLimit -Rating $null -Facing ((Get-ServerClass -Name $c.Server) -eq 'internet-facing')
+        if ((Get-PatchHoursOut -Released ([string]$old.Released)) -gt $limit.Hours) { return (Fail ((Get-PatchMissingText -Update $old -Build ([string]$c.Status.Build) -Reference $p) + "; limit $($limit.Rule)")) }
+        return (Warn ((Get-PatchMissingText -Update $old -Build ([string]$c.Status.Build) -Word 'not yet installed' -Reference $p) + "; limit $($limit.Rule)"))
+    } -Fix 'Install the cumulative update from the O/S Patching console. A server that faces the internet is ticked on the Security profile tab, so its shorter timeframe applies.'
+
+New-Check -Id 'SEC-PAT-02' -Console 'Security' -Group 'Patching' -Title 'Essential Eight: operating system patches applied within one month (two weeks if internet-facing)' -E8 'ISM-1694', 'ISM-1695' -ML 1 -Severity 'Medium' -Needs 'Status' `
+    -Why 'The Essential Eight timeframes as the ISM held them until its December 2026 release rescinded them: one month for a server (ISM-1695), two weeks for an internet-facing one (ISM-1694). The check is part of the Essential Eight view only; today''s ISM timeframes are SEC-PAT-01 and SEC-PAT-03.' `
+    -Test {
+        param($c)
+        $p = Get-PatchReference -Build ([string]$c.Status.Build)
+        $ref = $p.Ref
+        if (-not $ref) { return (NotAssessable (Get-PatchUnknownText -Reference $p)) }
+        if ($p.Ubr -ge [int]$ref.UBR) { return (Pass "build $($c.Status.Build) is at or above $($ref.KB) ($($ref.Released))") }
+        $old = $p.Missing[0]
+        $days = Get-PatchDaysOut -Released ([string]$old.Released)
+        # the 48 hours the Essential Eight set where the vendor rates a vulnerability critical or an exploit exists
+        # (ISM-1696, ISM-1877) are named, not judged here
         $limit = 30; $rule = 'one month (ISM-1695, non-internet-facing); the 48 hours for a critical or exploited vulnerability (ISM-1696) are not judged here'
-        if ($class -eq 'internet-facing') { $limit = 14; $rule = 'two weeks (ISM-1694, internet-facing); the 48 hours for a critical or exploited vulnerability (ISM-1877) are not judged here' }
-        if ($days -gt $limit) { return (Fail "$($ref.KB) released $($ref.Released), $days days ago, not installed (build $($c.Status.Build)); limit $rule") }
-        return (Warn "$($ref.KB) released $($ref.Released), $days days ago, not yet installed; limit $rule")
-    } -Fix 'Install the cumulative update from the O/S Patching console; tick the server as internet-facing on the Security profile tab so the shorter timeframe applies.'
+        if ((Get-ServerClass -Name $c.Server) -eq 'internet-facing') { $limit = 14; $rule = 'two weeks (ISM-1694, internet-facing); the 48 hours for a critical or exploited vulnerability (ISM-1877) are not judged here' }
+        if ($days -gt $limit) { return (Fail ((Get-PatchMissingText -Update $old -Build ([string]$c.Status.Build) -Reference $p) + "; limit $rule")) }
+        return (Warn ((Get-PatchMissingText -Update $old -Build ([string]$c.Status.Build) -Word 'not yet installed' -Reference $p) + "; limit $rule"))
+    } -Fix 'Install the cumulative update from the O/S Patching console. A server that faces the internet is ticked on the Security profile tab, so its shorter timeframe applies.'
+
+New-Check -Id 'SEC-PAT-03' -Console 'Security' -Group 'Patching' -Title 'Critical or exploited operating system vulnerabilities patched within the shorter timeframe' -Ism 'ISM-2185', 'ISM-2186', 'ISM-2187', 'ISM-2188' -Severity 'High' -Needs 'Status' `
+    -Why 'Where a working exploit is known the ISM gives 48 hours to patch a server (ISM-2186) and 24 hours an internet-facing one (ISM-2185); where the vulnerability is critical and no exploit is known, seven days (ISM-2188) and 48 hours (ISM-2187). The check goes by what the vendor says of each cumulative update the server lacks - how many of the vulnerabilities it fixes are rated critical, how many are reported as exploited - as the Download Toolkit carried it across (patches\update-ratings.json) or as data\product-patches.psd1 has it. It does not judge the temporary mitigation those controls also ask for, and an organisation''s own assessment of a vulnerability is not read.' `
+    -Test {
+        param($c)
+        $p = Get-PatchReference -Build ([string]$c.Status.Build)
+        $ref = $p.Ref
+        if (-not $ref) { return (NotAssessable (Get-PatchUnknownText -Reference $p)) }
+        if ($p.Ubr -ge [int]$ref.UBR) { return (Pass "build $($c.Status.Build) is at or above $($ref.KB) ($($ref.Released))") }
+        $facing = ((Get-ServerClass -Name $c.Server) -eq 'internet-facing')
+        # every update the server lacks has its own time: the one furthest past its limit decides, then the one nearest to it
+        $over = $null; $within = $null; $unrated = @(); $plain = @()
+        foreach ($u in @($p.Missing)) {
+            $rating = Get-PatchRating -Reference $u
+            if (-not $rating) { $unrated += [string]$u.KB; continue }
+            if (-not $rating.Critical -and -not $rating.Exploited) { $plain += $rating; continue }
+            $limit = Get-PatchLimit -Rating $rating -Facing $facing
+            $left = $limit.Hours - (Get-PatchHoursOut -Released ([string]$u.Released))
+            $item = @{ Update = $u; Rating = $rating; Rule = $limit.Rule; Left = $left }
+            if ($left -lt 0) { if (-not $over -or $left -lt $over.Left) { $over = $item } }
+            elseif (-not $within -or $left -lt $within.Left) { $within = $item }
+        }
+        if ($over) { return (Fail ((Get-PatchMissingText -Update $over.Update -Build ([string]$c.Status.Build)) + "; limit $($over.Rule) - $($over.Rating.Text)")) }
+        if ($within) { return (Warn ((Get-PatchMissingText -Update $within.Update -Build ([string]$c.Status.Build) -Word 'not yet installed') + "; limit $($within.Rule) - $($within.Rating.Text)")) }
+        if ($unrated.Count -gt 0) { return (NotAssessable "the vendor's rating of $(Format-NameList -Names $unrated -Max 3) is not known (patches\update-ratings.json from the Download Toolkit carries it; data\product-patches.psd1 can name it: Critical, Exploited): whether a shorter timeframe applies is not known") }
+        return (Pass "$($plain[0].Text): no shorter timeframe applies to the $(@($p.Missing).Count) update(s) the server lacks (SEC-PAT-01 judges the two weeks)")
+    } -Fix 'Install the cumulative update from the O/S Patching console now. Where it cannot go on in time, the ISM asks for a temporary mitigation meanwhile: record what was done in the tailoring.'
+
+New-Check -Id 'SEC-PAT-04' -Console 'Security' -Group 'Patching' -Title 'The installed operating system update is verified by a status check' -Ism 'ISM-2195' -Severity 'Medium' -Needs 'Status' `
+    -Why 'The ISM asks that a remediation is verified for effectiveness with a suitable technical mechanism (ISM-2195). The status check reads the build the server runs: a build at or above the one an update brings shows that the update is installed and in effect. The check covers the operating system''s cumulative update only; a temporary mitigation and the updates of other products are not judged.' `
+    -Test {
+        param($c)
+        $p = Get-PatchReference -Build ([string]$c.Status.Build)
+        if (-not $p.Ref) { return (NotAssessable (Get-PatchUnknownText -Reference $p)) }
+        $have = @($p.Known | Where-Object { [int]$_.UBR -le $p.Ubr })[0]   # the newest known update the server has
+        # Windows servicing waits for a restart (the CBS and Windows Update flags of the status check): what it installed is not in effect yet
+        $pending = ''; if ($c.Status.PendingReboot -and [string]$c.Status.RebootReasons -match 'CBS:|WU:') { $pending = [string]$c.Status.RebootReasons }
+        if (@($p.Missing).Count -gt 0 -and $pending) { return (Warn "Windows servicing waits for a restart ($pending) and build $($c.Status.Build) is below $($p.Ref.KB): what was installed since the last restart is not in effect, and not verified, until the server has restarted and a status check has read its build") }
+        if (-not $have) { return (NotAssessable "build $($c.Status.Build) is below every update known for build $($p.Major): none of them is installed, so there is nothing to verify (SEC-PAT-01 judges the time to install)") }
+        $seen = Get-PatchVerified -Status $c.Status -Update $have
+        if (-not $seen) { return (NotAssessable 'the status has no time of its check') }
+        return (Pass "the status check of $($seen.When.ToString('yyyy-MM-dd HH:mm')) read build $($c.Status.Build) from the server, at or above the $($have.UBR) that $($have.KB) brings: the update is in effect")
+    } -Fix 'Restart the server from the O/S Patching console when its restart is due; the status check that follows reads the build.'
+
+New-Check -Id 'SEC-PAT-05' -Console 'Security' -Group 'Patching' -Title 'The installed operating system update was verified within its patch timeframe' -Ism 'ISM-2198' -Severity 'Medium' -Needs 'Status' `
+    -Why 'The ISM asks that a permanent remediation is verified for effectiveness within the timeframe it had to be applied in (ISM-2198). The tool keeps the time of the first status check that read the server at or above each update, and of the last one before it that still read the update missing, and compares them with the timeframe of that update: by what the vendor says of it where that is known. The check passes when a status check read the update in effect within the timeframe, and fails when a status check after the timeframe still read it missing. Where the status checks on record cannot tell, it says so. It covers the newest cumulative update the server has.' `
+    -Test {
+        param($c)
+        $p = Get-PatchReference -Build ([string]$c.Status.Build)
+        if (-not $p.Ref) { return (NotAssessable (Get-PatchUnknownText -Reference $p)) }
+        $have = @($p.Known | Where-Object { [int]$_.UBR -le $p.Ubr })[0]
+        if (-not $have) { return (NotAssessable "build $($c.Status.Build) is below every update known for build $($p.Major): none of them is installed, so there is nothing to verify (SEC-PAT-01 judges the time to install)") }
+        $seen = Get-PatchVerified -Status $c.Status -Update $have
+        if (-not $seen) { return (NotAssessable 'the status has no time of its check') }
+        $facing = ((Get-ServerClass -Name $c.Server) -eq 'internet-facing')
+        $rating = Get-PatchRating -Reference $have
+        $released = [string]$have.Released
+        # the hours from the end of the day of release to the first check that read it in effect: the least it can
+        # have taken; the most is a day longer
+        $took = Get-PatchHoursOut -Released $released -At $seen.When
+        $what = "$($have.KB), released $released"
+        $first = "the status check of $($seen.When.ToString('yyyy-MM-dd HH:mm')) first read it in effect, $([math]::Max(0, (Get-PatchDaysOut -Released $released -At $seen.When))) day(s) after its release"
+        # the last status check that still read the update missing, and how long the update had been out by then for certain
+        $late = -1; $missing = ''
+        if ($seen.Below) {
+            $late = Get-PatchHoursOut -Released $released -At $seen.Below
+            $missing = "the status check of $($seen.Below.ToString('yyyy-MM-dd HH:mm')) still read it missing, $([math]::Max(0, (Get-PatchDaysOut -Released $released -At $seen.Below))) day(s) after its release"
+        }
+        if ($rating) { $limit = Get-PatchLimit -Rating $rating -Facing $facing; $why = "limit $($limit.Rule) - $($rating.Text)"; $shortest = $limit }
+        else {
+            # the rating decides the timeframe: without it, only what holds under the shortest and under the longest can be said
+            $limit = Get-PatchLimit -Rating $null -Facing $facing; $why = "limit $($limit.Rule), the longest timeframe there is (the vendor's rating of $($have.KB) is not known)"
+            $shortest = Get-PatchLimit -Rating @{ Exploited = $true; Critical = $true } -Facing $facing
+        }
+        if (($took + 24) -le $shortest.Hours) {
+            if ($rating) { return (Pass "${what}: $first; $why") }
+            return (Pass "${what}: $first; within $($shortest.Rule), the shortest timeframe there is")
+        }
+        if ($seen.Below -and $late -gt $limit.Hours) { return (Fail "${what}: $missing; $first; $why") }
+        if ($took -gt $limit.Hours) {
+            if ($seen.Below) { return (Warn "${what}: no status check read it in effect within the limit - $missing, and $first; $why") }
+            return (NotAssessable "${what}: $first, and no status check before that is on record - whether it was in effect within the limit is not known; $why")
+        }
+        if (-not $rating) { return (NotAssessable "${what}: $first; the vendor's rating of $($have.KB) is not known, so which timeframe applied is not known") }
+        return (Warn "${what}: $first; $why. The release is known to the day, not to the hour: whether the limit was kept cannot be told")
+    } -Fix 'Nothing to change on the server: the times of the status checks stand. Run a status check after every restart that follows an install - the reboot watch of the O/S Patching console does - so the next update is read in effect in time; record the reason for this one in the tailoring.'
 
 foreach ($na in @(
-    @('SEC-NA-01', 'Centralised event logging facility exists', 'ISM-1405', 0),
-    @('SEC-NA-02', 'Administrative activities go through jump servers', 'ISM-1387', 2),
-    @('SEC-NA-03', 'Privileged users use separate privileged operating environments', 'ISM-1380', 1),
-    @('SEC-NA-04', 'Software register maintained', 'ISM-1493', 0),
-    @('SEC-NA-05', 'Backups performed and retained', 'ISM-1511', 1),
-    @('SEC-NA-06', 'Vulnerability scanner used for online services and operating systems', @('ISM-1698', 'ISM-1702'), 1),
-    @('SEC-NA-07', 'Vulnerability scanner used for operating systems of internet-facing servers', 'ISM-1701', 1))) {
-    New-Check -Id $na[0] -Console 'Security' -Group 'Not assessable from the server' -Title $na[1] -Ism $na[2] -ML $na[3] -Severity 'Low' -Needs @() `
+    @('SEC-NA-01', 'Centralised event logging facility exists', 'ISM-1405', 0, @()),
+    @('SEC-NA-02', 'Administrative activities go through jump servers', 'ISM-1387', 2, @()),
+    @('SEC-NA-03', 'Privileged users use separate privileged operating environments', 'ISM-1380', 1, @()),
+    @('SEC-NA-04', 'Software register maintained', 'ISM-1493', 0, @()),
+    @('SEC-NA-05', 'Backups performed and retained', 'ISM-1511', 1, @()),
+    # the two scanner rows: today's controls, and the Essential Eight controls they stood for until December 2026
+    @('SEC-NA-06', 'Vulnerability scanner used at least weekly on servers that are not internet-facing', 'ISM-2203', 1, @('ISM-1702')),
+    @('SEC-NA-07', 'Vulnerability scanner used at least daily on internet-facing servers and online services', 'ISM-2202', 1, @('ISM-1698', 'ISM-1701')))) {
+    New-Check -Id $na[0] -Console 'Security' -Group 'Not assessable from the server' -Title $na[1] -Ism $na[2] -ML $na[3] -E8 $na[4] -Severity 'Low' -Needs @() `
         -Test { NotAssessable 'organisational control - record the evidence in the report or in tailoring' } `
         -Fix 'Evidence lives outside the server (SIEM, jump host design, backup system, scanner). Record it against this row in the report, or accept the gap in tailoring with a reason.'
 }
+
+New-Check -Id 'SEC-AST-01' -Console 'Security' -Group 'Assets' -Title 'Discovered hosts are recorded and compared with the server lists and the directory' -Ism 'ISM-2171' -Severity 'Low' -Needs @() `
+    -Why 'The ISM asks that the results of automated asset discovery are recorded centrally and reconciled with the asset registers and other authoritative sources (ISM-2171). Find hosts on the Networks console reads the computer accounts of the directory and the addresses the servers saw on the network, compares them with the server lists, and writes what it came to into the toolkit''s folder. The check reads that record. It covers servers: a workstation or another device in no list is counted, not judged. How often a discovery runs is not judged here.' `
+    -Test {
+        param($c)
+        $rec = Get-HostDiscoveryRecord
+        if (-not $rec -or -not $rec.Read) { return (NotAssessable 'no discovery is on record: Find hosts (Networks console, Hosts not in a list) has not been run from this folder') }
+        $said = ('Find hosts of {0} by {1}: {2} computer account(s) of {3} domain(s) and {4} address(es) the servers saw, compared with the {5} server(s) of the lists' -f $rec.Read, $rec.By, [int]$rec.Computers, @($rec.Domains).Count, [int]$rec.Seen, [int]$rec.Listed)
+        $others = [int]$rec.Total - [int]$rec.ServerCount
+        if (@($rec.Problems).Count -gt 0) { return (Warn ("$said - not every directory was read: " + (@($rec.Problems) -join '; '))) }
+        if (@($rec.Domains).Count -eq 0) { return (Warn "$said - no directory was read") }
+        if ([int]$rec.ServerCount -gt 0) { return (Warn ("$said - {0} server(s) in use are in no list: {1}" -f [int]$rec.ServerCount, (Format-NameList -Names @($rec.Servers) -Max 5))) }
+        return (Pass ("$said - every server in use that was found is in a list ({0} other host(s) are in none)" -f $others))
+    } -Fix 'Run Find hosts on the Networks console (Hosts not in a list). Add each server it finds to a group file, or - where a server is not to be managed from here - record the reason in the tailoring.'
 
 # ---------------------------------------------------------------------
 #  Resolver: profile applicability, tailoring, lights
 # ---------------------------------------------------------------------
 function Get-SecurityResolveContext {
-    # What Resolve-SecurityRow reads for every row - the profile, its classification column, the ISM catalogue - fetched
-    # once per server by Get-SecurityRows: three function calls per row x 122 rows x every server was a third of a cold repaint
+    # What Resolve-SecurityRow reads for every row - the profile, its classification column, the ISM catalogue, the
+    # framework in force - fetched once per server by Get-SecurityRows, not once per row
     $prof = Get-SecurityProfile
-    return @{ Profile = $prof; Column = (Get-ClassificationColumn -Classification ([string]$prof.classification)); Catalogue = (Get-IsmCatalogue) }
+    return @{ Profile = $prof; Column = (Get-ClassificationColumn -Classification ([string]$prof.classification)); Catalogue = (Get-IsmCatalogue); Framework = (Get-SecurityFramework -SecurityProfile $prof) }
 }
 
 function Resolve-SecurityRow {
@@ -928,9 +1402,15 @@ function Resolve-SecurityRow {
     }
     switch ($Row.Verdict) {
         'Fail' {
-            $target = 2; $parsed = 0   # a hand-edited profile may hold anything; 1..3 only, else the default
-            if ([int]::TryParse([string]$prof.maturityTarget, [ref]$parsed) -and $parsed -ge 1 -and $parsed -le 3) { $target = $parsed }
-            if ($Row.Severity -eq 'High' -or ($Row.ML -gt 0 -and $Row.ML -le $target)) { $Row.Light = 'Red' } else { $Row.Light = 'Amber' }
+            # Red = a failed check of Severity High.  The Essential Eight view adds the failed checks at or below the
+            # maturity target; ASD Essentials has no levels and no target.
+            $inTarget = $false
+            if ($Context.Framework -eq 'EssentialEight') {
+                $target = 2; $parsed = 0   # a hand-edited profile may hold anything; 1..3 only, else the default
+                if ([int]::TryParse([string]$prof.maturityTarget, [ref]$parsed) -and $parsed -ge 1 -and $parsed -le 3) { $target = $parsed }
+                $inTarget = ($Row.ML -gt 0 -and $Row.ML -le $target)
+            }
+            if ($Row.Severity -eq 'High' -or $inTarget) { $Row.Light = 'Red' } else { $Row.Light = 'Amber' }
             if ($downgrade) { $Row.Light = 'Amber' }
         }
         'Warn' { $Row.Light = 'Amber' }
@@ -942,11 +1422,19 @@ function Resolve-SecurityRow {
 }
 
 function Get-SecurityRows {
-    # All Security check rows for one server.  The three views and the report each ask for the same rows,
+    # All Security check rows for one server.  The pages, the dashboard and the reports each ask for the same rows,
     # so they are kept until the next audit, refresh, or profile / tailoring change clears the cache.
+    # The rows of the framework in force: a check that belongs to the Essential Eight view alone (Get-SecurityChecks) is
+    # left out of the ASD Essentials view.  That list is kept beside the full one ("SecurityShown|<server>"), and goes with it.
     param([string]$Server)
+    if (-not $script:CheckRowCache) { $script:CheckRowCache = @{} }
+    $key = 'SecurityShown|' + $Server
+    if ($script:CheckRowCache.ContainsKey($key)) { return $script:CheckRowCache[$key] }
     $ctx = Get-SecurityResolveContext   # once per server, not per row; the block below finds it up the call stack
-    return (Get-CheckRows -Console 'Security' -Server $Server -Resolve { param($r) Resolve-SecurityRow -Row $r -Context $ctx })
+    $rows = @(Get-CheckRows -Console 'Security' -Server $Server -Resolve { param($r) Resolve-SecurityRow -Row $r -Context $ctx })
+    if ($ctx.Framework -ne 'EssentialEight') { $rows = @(foreach ($r in $rows) { if ($r.Ism -or -not $r.E8) { $r } }) }
+    $script:CheckRowCache[$key] = $rows
+    return $rows
 }
 
 function Test-SecurityCollected {
@@ -1012,17 +1500,17 @@ function Get-SecurityControlRows {
     # One row per check across the audited servers: how many of them are red, amber, green and grey for it, and WHICH
     # are red or amber.  The row's colour is its worst light (Light stays on the row for that) and the counts stand
     # beside the names, so neither is said again: a red row names its red servers, an amber row its amber ones, with no
-    # word before them, and there is no Light column on the page or in the report (owner 2026-12-03).  Only a row that
+    # word before them, and there is no Light column on the page or in the report.  Only a row that
     # has both says which is which - "a, b; amber: c": the names before the word are the red ones.
     param([string[]]$Servers)
     $audited = @($Servers | Where-Object { Test-SecurityCollected -Server $_ })
-    # every audited server's rows, indexed by check once: 122 checks x a pipeline over 600 rows was a second of every repaint
+    # every audited server's rows, indexed by check once: one pass, not a pipeline per check
     $byId = @{}
     foreach ($s in $audited) {
         foreach ($r in (Get-SecurityRows -Server $s)) { $id = [string]$r.Id; if (-not $byId.ContainsKey($id)) { $byId[$id] = New-Object System.Collections.Generic.List[object] }; $byId[$id].Add($r) }
     }
     $rows = @()
-    foreach ($chk in (Get-Checks -Console 'Security')) {
+    foreach ($chk in (Get-SecurityChecks)) {
         $mine = @(); if ($byId.ContainsKey([string]$chk.Id)) { $mine = $byId[[string]$chk.Id].ToArray() }
         $c = Get-LightCounts -Rows $mine
         $redServers = @(); $amberServers = @()
@@ -1031,13 +1519,14 @@ function Get-SecurityControlRows {
         if ($redServers.Count -gt 0) { $flagged += ($redServers -join ', ') }
         if ($amberServers.Count -gt 0) { $flagged += ($(if ($redServers.Count -gt 0) { 'amber: ' } else { '' }) + ($amberServers -join ', ')) }
         $light = 'Grey'; if ($c.Red -gt 0) { $light = 'Red' } elseif ($c.Amber -gt 0) { $light = 'Amber' } elseif ($c.Green -gt 0) { $light = 'Green' }
-        $rows += [pscustomobject]@{ Id = $chk.Id; Group = $chk.Group; Title = $chk.Title; ISM = ($chk.Ism -join ' '); ML = $(if ($chk.ML -gt 0) { "ML$($chk.ML)" } else { '' }); Severity = $chk.Severity; Light = $light; Red = $c.Red; Amber = $c.Amber; Green = $c.Green; Grey = $c.Grey; 'Servers red / amber' = ($flagged -join '; ') }
+        # ML and Essentials action: the page and the report show the one of the framework in force (Set-SecurityFrameworkView)
+        $rows += [pscustomobject]@{ Id = $chk.Id; Group = $chk.Group; Title = $chk.Title; ISM = ($chk.Ism -join ' '); ML = $(if ($chk.ML -gt 0) { "ML$($chk.ML)" } else { '' }); 'Essentials action' = (Get-CheckEssentialsActions -Id ([string]$chk.Id)); Severity = $chk.Severity; Light = $light; Red = $c.Red; Amber = $c.Amber; Green = $c.Green; Grey = $c.Grey; 'Servers red / amber' = ($flagged -join '; ') }
     }
     return $rows
 }
 
 function Get-SecuritySettingsRows {
-    # Raw values next to the expected ones, for the Settings view and the report.
+    # Raw values next to the expected ones, for the Server config page and the report.
     param([string[]]$Servers)
     $table = Get-SecuritySettingsTable
     # the table's expected value depends on the classification, not the server: worked out once per setting, not per cell
@@ -1073,7 +1562,14 @@ function Get-SecurityDetailsHtml {
     # The double-click page for one server: one table per control group, the ISM wording under every red or amber row.
     param([string]$Server)
     $prof = Get-SecurityProfile
-    $facts = @(@('Profile', [string]$prof.classification), @('Essential Eight target', "ML$($prof.maturityTarget)"), @('Server class', $(if (Get-ServerClass -Name $Server) { Get-ServerClass -Name $Server } else { 'member' })), @('ISM release', (Get-IsmRelease)))
+    $e8View = ((Get-SecurityFramework -SecurityProfile $prof) -eq 'EssentialEight')
+    $facts = @(@('Profile', [string]$prof.classification), @('Framework', (Get-SecurityFrameworkText -SecurityProfile $prof)), @('Server class', $(if (Get-ServerClass -Name $Server) { Get-ServerClass -Name $Server } else { 'member' })))
+    if (-not $e8View) {
+        $placed = Get-ServerDomainInfo -Name $Server
+        $held = @(@($placed.Domains) | ForEach-Object { [string](Get-AsdEssentials).DomainByKey[$_].Name })
+        $facts += , @('ASD Essentials domain', ('{0} ({1})' -f $(if ($held.Count -gt 0) { $held -join ', ' } else { 'in no technical domain' }), [string]$placed.From))
+    }
+    $facts += , @('ISM release', (Get-IsmRelease))
     if (-not (Test-SecurityCollected -Server $Server)) { return (New-DetailsHtml -Title "Security audit: $Server" -Console 'Security' -Subtitle 'not audited yet (or unreachable) - press AUDIT' -Facts $facts) }
     $rows = Get-SecurityRows -Server $Server
     $c = Get-LightCounts -Rows $rows
@@ -1082,10 +1578,13 @@ function Get-SecurityDetailsHtml {
     $sections = @()
     foreach ($grp in ($rows | Group-Object Group)) {
         $table = @($grp.Group | ForEach-Object {
-            $ism = $_.Ism; if ($_.ML -gt 0) { $ism += " (ML$($_.ML))" }
+            # the Essential Eight view adds the level, and the rescinded controls a check still stands for
+            $ism = $_.Ism
+            if ($e8View) { if ($_.E8) { $ism = ($ism + ' ' + $_.E8 + ' (rescinded)').Trim() }; if ($_.ML -gt 0) { $ism += " (ML$($_.ML))" } }
+            $first = (@(($_.Ism + ' ' + $_.E8) -split ' ' | Where-Object { $_ }) | Select-Object -First 1)
             $flagged = ($_.Light -in 'Red', 'Amber')
             [pscustomobject]@{ Light = $_.Light; Id = $_.Id; Check = $_.Title; ISM = $ism; Verdict = $_.Verdict; Evidence = $_.Evidence; Summary = $_.Summary; Items = $_.Items; Note = $_.Note
-                'How to comply' = $(if ($flagged) { $_.Fix } else { '' }); 'The ISM says' = $(if ($flagged) { Get-IsmText -Id (($_.Ism -split ' ')[0]) } else { '' }) } })
+                'How to comply' = $(if ($flagged) { $_.Fix } else { '' }); 'The ISM says' = $(if ($flagged -and $first) { Get-IsmText -Id ([string]$first) } else { '' }) } })
         $sections += @{ Heading = $grp.Name; Rows = $table; Columns = @('Light', 'Id', 'Check', 'ISM', 'Verdict', 'Evidence', 'Note', 'How to comply', 'The ISM says') }
     }
     $gpoGaps = @(Get-GpoGapRows -Server $Server | Where-Object { $_.Gap })
@@ -1101,16 +1600,34 @@ function Get-ControlDetailsHtml {
     param([string]$Id, [string[]]$Servers)
     $chk = Get-Checks -Console 'Security' | Where-Object { $_.Id -eq $Id } | Select-Object -First 1
     if (-not $chk) { return (New-DetailsHtml -Title "Control $Id" -Console 'Security' -Subtitle 'unknown check') }
-    $facts = @(@('ISM', ($chk.Ism -join ' ')), @('ISM release', (Get-IsmRelease)), @('Essential Eight level', $(if ($chk.ML -gt 0) { "ML$($chk.ML)" } else { 'not an Essential Eight control' })), @('Severity', $chk.Severity), @('Group', $chk.Group), @('Collectors needed', ($chk.Needs -join ', ')), @('Applies to', $chk.Applies))
+    $e8View = ((Get-SecurityFramework) -eq 'EssentialEight')
+    $facts = @(@('ISM', $(if (@($chk.Ism).Count -gt 0) { $chk.Ism -join ' ' } else { 'no control of this release' })), @('ISM release', (Get-IsmRelease)))
+    if ($e8View) { $facts += , @('Essential Eight level', $(if ($chk.ML -gt 0) { 'Maturity Level {0} (as marked in the ISM of {1})' -f $chk.ML, (Get-EssentialEightAsOf) } else { 'not an Essential Eight control' })) }
+    else { $acts = Get-CheckEssentialsActions -Id ([string]$chk.Id); $facts += , @('ASD Essentials action', $(if ($acts) { $acts } else { 'counts for no action' })) }
+    $facts += @(@('Severity', $chk.Severity), @('Group', $chk.Group), @('Collectors needed', ($chk.Needs -join ', ')), @('Applies to', $chk.Applies))
     $ismLines = @(); foreach ($ref in @($chk.Ism)) { $t = Get-IsmText -Id $ref; if ($t) { $ismLines += "$ref - $t" } }   # not $id: that is the parameter
+    # the Essential Eight view: the rescinded controls the check still stands for, with their last text
+    if ($e8View) { foreach ($ref in @($chk.E8)) { $t = Get-IsmText -Id $ref; if ($t) { $ismLines += "$ref - $t" } } }
+    # the ASD Essentials view: the actions the check counts for and what its result shows for each, or why it counts for none
+    $actionLines = @()
+    if (-not $e8View) {
+        $model = Get-AsdEssentials; $evMap = Get-EssentialsEvidenceMap
+        foreach ($entry in @((Get-EssentialsCheckIndex).ByCheck[[string]$chk.Id])) {
+            if (-not $entry) { continue }
+            $actionLines += ('{0} ({1}) - {2} What the check shows: {3}' -f $entry.Action, (Get-EssentialsControlNote -Controls $entry.Controls -Replaces $entry.Replaces), [string]$model.ActionById[[string]$entry.Action].Text, [string]$entry.Shows)
+        }
+        foreach ($ref in @($chk.Ism)) { if ($evMap.NotUsed.ContainsKey([string]$ref)) { $actionLines += ('{0} counts for no action. {1}' -f $ref, $evMap.NotUsed[[string]$ref]) } }
+        if ($actionLines.Count -eq 0) { $actionLines += 'ASD''s evidence guide names none of the controls this check cites as a potential evidence source: the check counts for no action.' }
+    }
     $perServer = @()
     foreach ($s in $Servers) {
         if (-not (Test-SecurityCollected -Server $s)) { $perServer += [pscustomobject]@{ Light = 'Grey'; Server = $s; Verdict = 'not audited'; Evidence = ''; Note = '' }; continue }
         $r = Get-SecurityRows -Server $s | Where-Object { $_.Id -eq $Id } | Select-Object -First 1
         if ($r) { $perServer += [pscustomobject]@{ Light = $r.Light; Server = $s; Verdict = $r.Verdict; Evidence = $r.Evidence; Note = $r.Note } }
     }
-    $sections = @(
-        @{ Heading = 'What the ISM asks for'; Lines = $ismLines },
+    $sections = @(@{ Heading = 'What the ISM asks for'; Lines = $ismLines })
+    if (-not $e8View) { $sections += @{ Heading = 'ASD Essentials'; Lines = $actionLines } }
+    $sections += @(
         @{ Heading = 'What this check looks at'; Text = $(if ($chk.Why) { $chk.Why } else { 'see the Code Tour, topic E4' }) },
         @{ Heading = 'How to comply'; Text = $chk.Fix },
         @{ Heading = 'Servers'; Rows = $perServer; Columns = @('Light', 'Server', 'Verdict', 'Evidence', 'Note') })
@@ -1128,16 +1645,29 @@ function Export-SecurityReport {
     $knownChecks = @{}; foreach ($c in (Get-Checks -Console 'Security')) { $knownChecks[[string]$c.Id] = $true }
     $tail = @((Get-SecurityTailoring).rules | ForEach-Object { $known = $knownChecks.ContainsKey([string]$_.check); [pscustomobject]@{ Check = $(if ($known) { $_.check } else { [string]$_.check + ' (no such check - the rule affects nothing)' }); Scope = $_.scope; Action = $_.action; Value = $_.value; Reason = $_.reason; By = $_.by; Date = $_.date; Review = $_.review; Light = $(if ($known) { 'Grey' } else { 'Amber' }) } })
     $gpoRows = @(foreach ($s in $servers) { Get-GpoGapRows -Server $s | Where-Object { $_.Gap } })
+    # the framework in force decides the red light, one column of the two check tables, and one section
+    $e8View = ((Get-SecurityFramework -SecurityProfile $prof) -eq 'EssentialEight')
+    $red = 'Red = Fail of Severity High'; if ($e8View) { $red = 'Red = Fail inside the maturity target or Severity High' }
     $notes = @(
-        ("Security profile: classification $($prof.classification), Essential Eight maturity target ML$($prof.maturityTarget); internet-facing servers: " + ($(if (@(Get-InternetFacingServers).Count -gt 0) { @(Get-InternetFacingServers) -join ', ' } else { 'none (tick them on the Security profile tab)' }))),
-        "Lights: Red = Fail inside the maturity target or Severity High; Amber = other Fail, Warn, overdue acceptance; Green = Pass; Grey = not applicable, not assessable or risk accepted.",
-        "Checks modelled on the $(Get-IsmCatalogueInfo). Expected settings table as of $((Get-SecuritySettingsTable).AsOf).")
-    return (Export-ConsoleReport -Console 'Security' -Title 'Security audit report (ISM)' -Summary $summary -SummaryColumns @('Server', 'Group', 'Class', 'Light', 'Red', 'Amber', 'Green', 'Grey', 'Pass rate', 'Tailoring', 'Top red') -Notes $notes -Sections @(
-        @{ Name = 'By server'; Rows = $byServer; Columns = @('Server', 'Id', 'Group', 'Title', 'Ism', 'ML', 'Severity', 'Verdict', 'Light', 'Tailoring', 'Evidence', 'Note', 'Fix') },
-        @{ Name = 'By control'; Rows = $byControl; Columns = @('Id', 'Group', 'Title', 'ISM', 'ML', 'Severity', 'Red', 'Amber', 'Green', 'Grey', 'Servers red / amber') },   # no Light column: the counts say it, and the page colours the row
+        ("Security profile: classification $($prof.classification), framework $(Get-SecurityFrameworkText -SecurityProfile $prof); internet-facing servers: " + ($(if (@(Get-InternetFacingServers).Count -gt 0) { @(Get-InternetFacingServers) -join ', ' } else { 'none (tick them on the Security profile tab)' }))),
+        "Lights: $red; Amber = other Fail, Warn, overdue acceptance; Green = Pass; Grey = not applicable, not assessable or risk accepted.",
+        "Checks modelled on the $(Get-IsmCatalogueInfo). Expected settings table as of $((Get-SecuritySettingsTable).AsOf).",
+        (Get-KnownUpdatesSourceText))
+    if ($e8View) { $serverColumns = @('Server', 'Id', 'Group', 'Title', 'Ism', 'ML', 'Severity', 'Verdict', 'Light', 'Tailoring', 'Evidence', 'Note', 'Fix'); $controlColumns = @('Id', 'Group', 'Title', 'ISM', 'ML', 'Severity', 'Red', 'Amber', 'Green', 'Grey', 'Servers red / amber') }
+    else { $serverColumns = @('Server', 'Id', 'Group', 'Title', 'Ism', 'Severity', 'Verdict', 'Light', 'Tailoring', 'Evidence', 'Note', 'Fix'); $controlColumns = @('Id', 'Group', 'Title', 'ISM', 'Essentials action', 'Severity', 'Red', 'Amber', 'Green', 'Grey', 'Servers red / amber') }
+    $sections = @(
+        @{ Name = 'By server'; Rows = $byServer; Columns = $serverColumns },
+        @{ Name = 'By control'; Rows = $byControl; Columns = $controlColumns })   # no Light column: the counts say it, and the page colours the row
+    if (-not $e8View) {
+        $notes += 'ASD Essentials: the rating is the one an assessor recorded with a reason, else the audit''s own for the actions it rates (the Audit column; never fully effective); the evidence column counts the results of the checks that count for the action, on the audited servers of the domain. The assessment report of the ASD Essentials page has the summary by domain.'
+        $sections += @{ Name = 'ASD Essentials'; Rows = @(Get-EssentialsActionRows -Servers $servers); Columns = @('Domain', 'Action', 'Principle', 'What it asks', 'Evidence', 'Audit', 'Rating', 'Reason', 'Rated by', 'Date') }
+    }
+    $sections += @(
+        @{ Name = 'Operating system updates'; Rows = @(Get-KnownUpdateReportRows -Servers $servers); Columns = @('Build', 'KB', 'Released', 'Brings', 'Vulnerabilities fixed', 'Rated critical', 'Reported exploited', 'Rating read', 'Servers in effect', 'Servers missing', 'Known from') },
         @{ Name = 'Settings'; Rows = $settings; Columns = @('Server', 'Key', 'Actual', 'Expected', 'Check', 'Verdict', 'Tailoring', 'Light') },
         @{ Name = 'GPO recommendations'; Rows = $gpoRows; Columns = @('Server', 'Id', 'Title', 'Status', 'Now', 'Gpo', 'Value', 'Impact', 'Found', 'Impact evidence', 'Path') },
-        @{ Name = 'Tailoring in force'; Rows = $tail; Columns = @('Check', 'Scope', 'Action', 'Value', 'Reason', 'By', 'Date', 'Review') }))
+        @{ Name = 'Tailoring in force'; Rows = $tail; Columns = @('Check', 'Scope', 'Action', 'Value', 'Reason', 'By', 'Date', 'Review') })
+    return (Export-ConsoleReport -Console 'Security' -Title 'Security audit report (ISM)' -Summary $summary -SummaryColumns @('Server', 'Group', 'Class', 'Light', 'Red', 'Amber', 'Green', 'Grey', 'Pass rate', 'Tailoring', 'Top red') -Notes $notes -Sections $sections)
 }
 
 # ---------------------------------------------------------------------
@@ -1211,7 +1741,7 @@ function Show-TailoringRuleEditor {
 }
 
 # ---------------------------------------------------------------------
-#  The tab: Servers | Controls | Server config | Tailoring | Settings
+#  The tab: Servers | ASD Essentials | Controls | Server config | GPO recommendations | Tailoring | Security profile
 # ---------------------------------------------------------------------
 function Update-SecurityConfigServers {
     # The Server config page's tick list: the servers shown on the Servers page, ticks kept across refreshes.
@@ -1230,8 +1760,8 @@ function Update-SecurityConfigServers {
 
 function Update-SecurityConfigGrid {
     # The Server config page: one row per setting, one column per ticked server, each cell coloured by its verdict
-    # against data\security-settings.psd1 (tailoring included, as in the reports).  -Servers overrides the tick list
-    # (the ItemCheck handler passes the state the list is about to have).
+    # against data\security-settings.psd1 (tailoring included, as in the reports).  -Servers: the servers to show in
+    # place of the ticked ones.
     #   "Include tailoring": each cell also names the rule in force for that server ([accepted], [threshold 10] ...),
     #   the Expected column shows a tailored value, and a row whose servers differ only in tailoring counts as a
     #   difference.  Off: the raw values only.
@@ -1292,6 +1822,7 @@ function Update-SecurityConfigGrid {
         [void]$grid.Items.Add($item); $shown++
     }
     $grid.EndUpdate()
+    Update-GridSort -Grid $grid   # sorted by a heading (Set-GridSort, 07-Gui.ps1): the rows built now are the ones it puts in order
     Resize-GridFillColumn -Grid $grid
     $text = ('{0} setting(s) shown for {1} server(s); {2} differ between them' -f $shown, $Servers.Count, $differ)
     if ($withTailoring) { $text += ('{0}; {1} have a tailoring rule in force' -f $(if ($byTailoring) { " ($byTailoring by tailoring only)" } else { '' }), $tailoredRows) }
@@ -1314,6 +1845,7 @@ function Save-SecurityProfileFromPage {
     # is removed), so removing the directive later still works; unticking such a server writes "; class: member".
     $prof = Get-SecurityProfile
     $prof.classification = [string]$script:Gui['SecProfileClass'].SelectedItem
+    foreach ($k in @($script:SecurityFrameworks.Keys)) { if ($script:SecurityFrameworks[$k] -eq [string]$script:Gui['SecProfileFramework'].SelectedItem) { $prof.framework = $k } }
     $prof.maturityTarget = [int]$script:Gui['SecProfileML'].SelectedItem
     $prof.note = $script:Gui['SecProfileNote'].Text
     Save-SecurityProfile -SecurityProfile $prof
@@ -1353,28 +1885,111 @@ function Update-SecurityProfilePage {
     if ($Force -or $fileStamp -ne [string]$script:Gui['SecProfileStamp']) {
         if ($script:Gui['SecProfileClass'].Items.Contains([string]$prof.classification)) { $script:Gui['SecProfileClass'].SelectedItem = [string]$prof.classification }
         if ($script:Gui['SecProfileML'].Items.Contains([string]$prof.maturityTarget)) { $script:Gui['SecProfileML'].SelectedItem = [string]$prof.maturityTarget }
+        $script:Gui['SecProfileFramework'].SelectedItem = $script:SecurityFrameworks[(Get-SecurityFramework -SecurityProfile $prof)]
         $script:Gui['SecProfileNote'].Text = [string]$prof.note
         $script:Gui['SecProfileStamp'] = $fileStamp
     }
     $ifs = @(Get-InternetFacingServers)
-    $state = 'not saved yet - the defaults apply (PROTECTED, ML2) until you press Save settings'
+    $state = 'not saved yet - the defaults apply (PROTECTED, ASD Essentials) until you press Save settings'
     if ($fileStamp) { $state = 'saved ' + (Get-Item -LiteralPath $path).LastWriteTime.ToString('yyyy-MM-dd HH:mm') }
-    $script:Gui['SecProfileStatus'].Text = ('In force: classification {0}, Essential Eight target ML{1} (security\profile.json {2}).  Internet-facing: {3}.  Checks modelled on the {4}.' -f $prof.classification, $prof.maturityTarget, $state, $(if ($ifs.Count -gt 0) { $ifs -join ', ' } else { 'no server' }), (Get-IsmCatalogueInfo))
+    $script:Gui['SecProfileStatus'].Text = ('In force: classification {0}, {1} (security\profile.json {2}).  Internet-facing: {3}.  Checks modelled on the {4}.' -f $prof.classification, (Get-SecurityFrameworkText -SecurityProfile $prof), $state, $(if ($ifs.Count -gt 0) { $ifs -join ', ' } else { 'no server' }), (Get-IsmCatalogueInfo))
+    if ((Get-SecurityFramework -SecurityProfile $prof) -ne 'EssentialEight') { Update-EssentialsDomainBox }   # where each server belongs (44-Security-Essentials.ps1)
+}
+
+function Set-GridColumnTitle {
+    # Gives the column headed -From the heading -To.  A grid's rows are filled by heading (Set-GridRows), so the column
+    # then shows the property of that name; a sort on the old heading is let go.
+    param($Grid, [string]$From, [string]$To)
+    if (-not $Grid -or $From -eq $To) { return }
+    foreach ($col in $Grid.Columns) { if ([string]$col.Text -eq $From) { $col.Text = $To; $script:GridSort.Remove($Grid.GetHashCode()); return } }
+}
+
+function Set-SecurityFrameworkView {
+    # Puts the console in the look of the framework in force - ASD Essentials, or with -EssentialEight the Essential Eight:
+    #   the page "ASD Essentials" (second of the pages) is there or not;
+    #   the Controls page shows each check's Essentials action, or its maturity level;
+    #   the dashboard's group table shows each group's domains, or its Essential Eight figure;
+    #   the box "ASD Essentials domains" is on the Security profile page or not.
+    # Does nothing when the console already looks that way.
+    param([switch]$EssentialEight)
+    $want = 'Essentials'; if ($EssentialEight) { $want = 'EssentialEight' }
+    if ([string]$script:Gui['SecurityFrameworkShown'] -eq $want) { return }
+    $pages = $script:Gui['SecurityPages']; if (-not $pages) { return }
+    $ess = $script:Gui['SecurityEssentialsPage']
+    $shown = $pages.SelectedTab
+    if ($EssentialEight) { if ($pages.TabPages.Contains($ess)) { $pages.TabPages.Remove($ess) } }
+    elseif (-not $pages.TabPages.Contains($ess)) {
+        # the pages are handed over again in order: a TabControl without a window yet puts an inserted page last
+        $order = @($pages.TabPages | ForEach-Object { $_ })
+        $pages.TabPages.Clear()
+        $pages.TabPages.AddRange([System.Windows.Forms.TabPage[]](@($order[0], $ess) + @($order | Select-Object -Skip 1)))
+    }
+    if ($shown -and $pages.TabPages.Contains($shown)) { $pages.SelectedTab = $shown }
+    if ($EssentialEight) {
+        Set-GridColumnTitle -Grid $script:Gui['SecurityControlGrid'] -From 'Essentials action' -To 'ML'
+        Set-GridColumnTitle -Grid $script:Gui['SecDashGroups'] -From 'Essentials domains' -To 'Essential Eight'
+    } else {
+        Set-GridColumnTitle -Grid $script:Gui['SecurityControlGrid'] -From 'ML' -To 'Essentials action'
+        Set-GridColumnTitle -Grid $script:Gui['SecDashGroups'] -From 'Essential Eight' -To 'Essentials domains'
+    }
+    foreach ($col in $script:Gui['SecurityControlGrid'].Columns) { if ([string]$col.Text -eq 'ML') { $col.Width = 40 } elseif ([string]$col.Text -eq 'Essentials action') { $col.Width = 170 } }
+    foreach ($col in $script:Gui['SecDashGroups'].Columns) { if ([string]$col.Text -eq 'Essential Eight') { $col.Width = 130 } elseif ([string]$col.Text -eq 'Essentials domains') { $col.Width = 310 } }
+    if ($script:Gui['EssDomainBox']) { $script:Gui['EssDomainBox'].Visible = (-not $EssentialEight) }
+    $script:Gui['SecurityFrameworkShown'] = $want
+}
+
+function Get-SecurityColdServers {
+    # The servers shown that are audited and whose check rows are not worked out yet (Get-SecurityRows keeps them
+    # under "SecurityShown|<server>"): the ones a repaint has to work through first, most of a second each.
+    if (-not $script:CheckRowCache) { $script:CheckRowCache = @{} }
+    return @(@(Get-SecurityShownServers) | Where-Object { -not $script:CheckRowCache.ContainsKey('SecurityShown|' + $_) -and (Test-SecurityCollected -Server $_) })
+}
+
+function Initialize-SecurityServerRows {
+    # Works out and keeps what a repaint needs of one server: its check rows, what they count for each ASD
+    # Essentials action, and where the server belongs.
+    param([string]$Server)
+    $null = Get-SecurityRows -Server $Server
+    $null = Get-ServerEssentialsEvidence -Server $Server
+    $null = Get-ServerDomainInfo -Name $Server
 }
 
 function Update-SecurityGrids {
+    # The Security console's repaint.  The check rows of a server are worked out once and kept; the first repaint
+    # after the saved audits were loaded, after an audit, or after a change that forgets the kept rows (a profile,
+    # tailoring or data-file change) has them to work out for every audited server shown.  With three or more such
+    # servers and the window on screen that is done behind a loading box that counts the servers off
+    # (Invoke-WithLoadingBox, 07-Gui.ps1), and the pages are filled before the box closes.
+    if (-not $script:Gui['SecurityGrid']) { return }
+    if ($script:Gui['Loading']) { $script:Gui['RefreshAfterLoading'] = $true; return }   # a loading box is up: once it has closed
+    $cold = @(Get-SecurityColdServers)
+    if ($cold.Count -ge 3) {
+        Invoke-WithLoadingBox -Title 'Security console' -Heading 'Working out the security checks' -Items $cold -LineFormat 'Server {0} of {1}: {2}' -Work { param($item) Initialize-SecurityServerRows -Server ([string]$item) } -Then { Update-SecurityGridsNow } -ThenText 'Filling the pages ...'
+        return
+    }
+    Update-SecurityGridsNow
+}
+
+function Update-SecurityGridsNow {
+    # Fills every page of the console from the audits on record.
     $grid = $script:Gui['SecurityGrid']
     if (-not $grid) { return }
     $servers = @(Get-UniqueNames (Get-GroupRows -Combo $script:Gui['SecurityGroupCombo'] | ForEach-Object { $_.Server }))
     $rows = @(Get-SecuritySummaryRows -Servers $servers)
     Set-GridRows -Grid $grid -Rows $rows -RowColour { param($r) Get-LightColour $r.Light } -ToolTipProperty 'Top red' -CellColourProperty 'Cells'
     $prof = Get-SecurityProfile
+    $e8View = ((Get-SecurityFramework -SecurityProfile $prof) -eq 'EssentialEight')
+    Set-SecurityFrameworkView -EssentialEight:$e8View
     # the ISM release the checks are modelled on is in the banner, on every page of the console: it is not said again here
-    $script:Gui['SecurityCount'].Text = ('{0} server(s): {1} red, {2} amber, {3} green  |  profile {4}, target ML{5}' -f $rows.Count, @($rows | Where-Object { $_.Light -eq 'Red' }).Count, @($rows | Where-Object { $_.Light -eq 'Amber' }).Count, @($rows | Where-Object { $_.Light -eq 'Green' }).Count, $prof.classification, $prof.maturityTarget)
+    $script:Gui['SecurityCount'].Text = ('{0} server(s): {1} red, {2} amber, {3} green  |  profile {4}, {5}' -f $rows.Count, @($rows | Where-Object { $_.Light -eq 'Red' }).Count, @($rows | Where-Object { $_.Light -eq 'Amber' }).Count, @($rows | Where-Object { $_.Light -eq 'Green' }).Count, $prof.classification, $(if ($e8View) { 'Essential Eight target ML' + [string](Get-MaturityTarget) } else { 'ASD Essentials' }))
     Set-GridRows -Grid $script:Gui['SecurityControlGrid'] -Rows @(Get-SecurityControlRows -Servers $servers) -RowColour { param($r) Get-LightColour $r.Light } -ToolTipProperty 'Servers red / amber' -NoKeepChecks
     Update-SecurityConfigServers -Servers $servers
     Update-SecurityGpoGrid -Servers $servers
-    Update-SecurityDashboard -Servers $servers
+    # the ASD Essentials view: the domains, the evidence and the ratings are worked out once for the dashboard and the page
+    $assessment = $null
+    if (-not $e8View) { $assessment = Get-EssentialsAssessment -Servers $servers }
+    Update-SecurityDashboard -Servers $servers -Assessment $assessment
+    if (-not $e8View) { Update-SecurityEssentialsPage -Servers $servers -Assessment $assessment }
     Update-SecurityProfilePage
     Update-TailoringGrid
 }
@@ -1392,24 +2007,28 @@ function New-SecurityConsole {
     $pages = New-Object System.Windows.Forms.TabControl; $pages.Dock = 'Fill'
     $tab.Controls.Add($pages)
     $pageServers = New-Object System.Windows.Forms.TabPage; $pageServers.Text = 'Servers'
+    $pageEssentials = New-Object System.Windows.Forms.TabPage; $pageEssentials.Text = 'ASD Essentials'   # there in the ASD Essentials view only (Set-SecurityFrameworkView)
     $pageControls = New-Object System.Windows.Forms.TabPage; $pageControls.Text = 'Controls'
     $pageConfig = New-Object System.Windows.Forms.TabPage; $pageConfig.Text = 'Server config'
     $pageGpo = New-Object System.Windows.Forms.TabPage; $pageGpo.Text = 'GPO recommendations'
     $pageTailoring = New-Object System.Windows.Forms.TabPage; $pageTailoring.Text = 'Tailoring (risk decisions)'
     $pageSettings = New-Object System.Windows.Forms.TabPage; $pageSettings.Text = 'Security profile'
-    $pages.TabPages.AddRange(@($pageServers, $pageControls, $pageConfig, $pageGpo, $pageTailoring, $pageSettings))
+    $pages.TabPages.AddRange(@($pageServers, $pageEssentials, $pageControls, $pageConfig, $pageGpo, $pageTailoring, $pageSettings))
+    $script:Gui['SecurityPages'] = $pages; $script:Gui['SecurityEssentialsPage'] = $pageEssentials; $script:Gui['SecurityFrameworkShown'] = 'Essentials'
     # no explainer text on the pages: each tab's tool tip says in a few words what the page shows (the manual has the rest)
     $pages.ShowToolTips = $true
     $pageServers.ToolTipText = 'One row per server; double-click for every check'
+    $pageEssentials.ToolTipText = 'Domains, actions, evidence and ratings'
     $pageControls.ToolTipText = 'One row per check; double-click for the servers that fail it'
     $pageConfig.ToolTipText = 'One row per setting, a column per ticked server'
     $pageGpo.ToolTipText = 'Settings Group Policy is missing; nothing is changed here'
     $pageTailoring.ToolTipText = 'Risk decisions: disable, downgrade or threshold'
-    $pageSettings.ToolTipText = 'Classification, Essential Eight target, internet-facing servers'
+    $pageSettings.ToolTipText = 'Classification, framework, internet-facing servers, domains'
     New-SecurityGpoPage -Page $pageGpo   # 45-Security-Gpo.ps1
+    New-SecurityEssentialsPage -Page $pageEssentials   # 44-Security-Essentials.ps1
 
     # ---- Servers page ----
-    # no Light column (the row colour says it) and no Class column (the class is on the server's page and in the reports) - owner's ask 2026-11-06
+    # no Light column (the row colour says it) and no Class column (the class is on the server's page and in the reports)
     $grid = New-ConsoleGrid -Columns @(@{ Name = 'Server'; Width = 180 }, @{ Name = 'Group'; Width = 100 }, @{ Name = 'Last checked'; Width = 105 }, @{ Name = 'Red'; Width = 40 }, @{ Name = 'Amber'; Width = 50 }, @{ Name = 'Green'; Width = 50 }, @{ Name = 'Grey'; Width = 45 }, @{ Name = 'Pass rate'; Width = 65 }, @{ Name = 'Tailoring'; Width = 210 }, @{ Name = 'Top red'; Width = 420; Fill = $true })
     $grid.Add_DoubleClick({   # $this = the grid; a local such as $grid is gone by the time the event fires
         if ($script:Gui['Busy']) { Show-BusyOffer 'Busy - details are available again when the current action finishes'; return }
@@ -1447,17 +2066,17 @@ function New-SecurityConsole {
     $toolbar.Controls.Add((New-GuiButton -Text 'Tick all' -X 410 -Y 8 -W 70 -ReadOnly -OnClick { Set-GridChecks -Grid $script:Gui['SecurityGrid'] -Checked $true }))
     $toolbar.Controls.Add((New-GuiButton -Text 'Untick all' -X 485 -Y 8 -W 70 -ReadOnly -OnClick { Set-GridChecks -Grid $script:Gui['SecurityGrid'] -Checked $false }))
     $toolbar.Controls.Add((New-GuiButton -Text 'Report (HTML + CSV)' -X 560 -Y 8 -W 150 -ReadOnly -OnClick {
-        Invoke-GuiAction -Name 'Security report' -ReadOnly -Action { Show-ReportDone -Report (Export-SecurityReport) }
+        Invoke-GuiAction -Name 'Security report' -NoRepaint -ReadOnly -Action { Show-ReportDone -Report (Export-SecurityReport) }
     }))
-    $toolbar.Controls.Add((New-GuiButton -Text 'Open reports folder' -X 715 -Y 8 -W 140 -ReadOnly -OnClick { Invoke-GuiAction -Name 'Open reports folder' -ReadOnly -Action { Open-ReportFolder } }))
-    # the row count label sits above the grid (see the grid block); the light colours are its tool tip, as the page tab's
+    $toolbar.Controls.Add((New-GuiButton -Text 'Open reports folder' -X 715 -Y 8 -W 140 -ReadOnly -OnClick { Invoke-GuiAction -Name 'Open reports folder' -NoRepaint -ReadOnly -Action { Open-ReportFolder } }))
+    # the row count label sits above the grid (see the grid block); its tool tip is the page tab's
     $script:Gui['Tips'].SetToolTip($count, $pageServers.ToolTipText)
     $srvSplit.BringToFront()
 
     # ---- Controls page ----
     # no Light column (the row colour and the four counts say it); the last column names the servers behind the Red and
-    # the Amber count - owner's ask 2026-12-03
-    $cgrid = New-ConsoleGrid -NoCheckBoxes -Columns @(@{ Name = 'Id'; Width = 95 }, @{ Name = 'Group'; Width = 150 }, @{ Name = 'Title'; Width = 380 }, @{ Name = 'ISM'; Width = 150 }, @{ Name = 'ML'; Width = 40 }, @{ Name = 'Severity'; Width = 60 }, @{ Name = 'Red'; Width = 40 }, @{ Name = 'Amber'; Width = 50 }, @{ Name = 'Green'; Width = 50 }, @{ Name = 'Grey'; Width = 45 }, @{ Name = 'Servers red / amber'; Width = 350; Fill = $true })
+    # the Amber count.  The column after ISM is the framework's: the Essentials action, or ML (Set-SecurityFrameworkView)
+    $cgrid = New-ConsoleGrid -NoCheckBoxes -Columns @(@{ Name = 'Id'; Width = 95 }, @{ Name = 'Group'; Width = 150 }, @{ Name = 'Title'; Width = 380 }, @{ Name = 'ISM'; Width = 150 }, @{ Name = 'Essentials action'; Width = 170 }, @{ Name = 'Severity'; Width = 60 }, @{ Name = 'Red'; Width = 40 }, @{ Name = 'Amber'; Width = 50 }, @{ Name = 'Green'; Width = 50 }, @{ Name = 'Grey'; Width = 45 }, @{ Name = 'Servers red / amber'; Width = 350; Fill = $true })
     $cgrid.Add_DoubleClick({
         if ($script:Gui['Busy']) { Show-BusyOffer 'Busy - details are available again when the current action finishes'; return }
         if ($this.SelectedItems.Count -gt 0) { $id = $this.SelectedItems[0].Text; $servers = @(Get-UniqueNames (Get-GroupRows -Combo $script:Gui['SecurityGroupCombo'] | ForEach-Object { $_.Server })); Show-DetailsWindow -Title "Control $id" -Html (Get-ControlDetailsHtml -Id $id -Servers $servers) }
@@ -1484,39 +2103,59 @@ function New-SecurityConsole {
     $script:Gui['SecurityConfigGrid'] = $cfgGrid; $script:Gui['ConfigTicks'] = $cfgTicks; $script:Gui['ConfigFilter'] = $cfgFilter; $script:Gui['ConfigDiffOnly'] = $cfgDiff; $script:Gui['ConfigTailoring'] = $cfgTail; $script:Gui['ConfigCount'] = $cfgCount
 
     # ---- Security profile page: what the ratings are measured against ----
-    #   box 1: the network's classification and the Essential Eight target (security\profile.json)
+    #   box 1: the network's classification, the framework the console shows, and the Essential Eight target (security\profile.json)
     #   box 2: which SERVERS face the internet - written onto each server's own group-file line ("; class: internet-facing")
+    #   box 3 (the ASD Essentials view): the domain each server belongs to and what placed it there, to the right of
+    #          the two; it takes the width and the height the page has left (44-Security-Essentials.ps1)
     $pageSettings.AutoScroll = $true
     $prof = Get-SecurityProfile
-    $box1 = New-Object System.Windows.Forms.GroupBox; $box1.Text = 'Network classification and Essential Eight target (apply to every server)'; $box1.Location = New-Object System.Drawing.Point(12, 8); $box1.Size = New-Object System.Drawing.Size(560, 84)
+    $box1 = New-Object System.Windows.Forms.GroupBox; $box1.Text = 'Network classification and framework (apply to every server)'; $box1.Location = New-Object System.Drawing.Point(12, 8); $box1.Size = New-Object System.Drawing.Size(560, 84)
     # labels 24 px above their combos: an AutoSize label is 21 px tall and would hide the combo's top edge
     $pl1 = New-Object System.Windows.Forms.Label; $pl1.Text = 'Classification of the network:'; $pl1.Location = New-Object System.Drawing.Point(12, 24); $pl1.AutoSize = $true
     $pCls = New-Object System.Windows.Forms.ComboBox; $pCls.Location = New-Object System.Drawing.Point(12, 48); $pCls.Width = 220; $pCls.DropDownStyle = 'DropDownList'
     foreach ($v in 'Non-classified', 'OFFICIAL', 'OFFICIAL: Sensitive', 'PROTECTED', 'SECRET', 'TOP SECRET') { [void]$pCls.Items.Add($v) }
     if ($pCls.Items.Contains([string]$prof.classification)) { $pCls.SelectedItem = [string]$prof.classification } else { $pCls.SelectedItem = 'PROTECTED' }
-    $pl2 = New-Object System.Windows.Forms.Label; $pl2.Text = 'Essential Eight maturity target:'; $pl2.Location = New-Object System.Drawing.Point(260, 24); $pl2.AutoSize = $true
-    $pMl = New-Object System.Windows.Forms.ComboBox; $pMl.Location = New-Object System.Drawing.Point(260, 48); $pMl.Width = 100; $pMl.DropDownStyle = 'DropDownList'
+    $pl5 = New-Object System.Windows.Forms.Label; $pl5.Text = 'Framework:'; $pl5.Location = New-Object System.Drawing.Point(250, 24); $pl5.AutoSize = $true
+    $pFw = New-Object System.Windows.Forms.ComboBox; $pFw.Location = New-Object System.Drawing.Point(250, 48); $pFw.Width = 160; $pFw.DropDownStyle = 'DropDownList'
+    foreach ($v in @($script:SecurityFrameworks.Values)) { [void]$pFw.Items.Add($v) }
+    $pl2 = New-Object System.Windows.Forms.Label; $pl2.Text = 'Essential Eight target:'; $pl2.Location = New-Object System.Drawing.Point(430, 24); $pl2.AutoSize = $true
+    $pMl = New-Object System.Windows.Forms.ComboBox; $pMl.Location = New-Object System.Drawing.Point(430, 48); $pMl.Width = 100; $pMl.DropDownStyle = 'DropDownList'
     foreach ($v in '1', '2', '3') { [void]$pMl.Items.Add($v) }
     $pMl.SelectedItem = [string]$prof.maturityTarget; if (-not $pMl.SelectedItem) { $pMl.SelectedItem = '2' }
+    # the maturity target belongs to the Essential Eight: it can be set while that framework is the one picked
+    $pFw.Add_SelectedIndexChanged({
+        $on = ([string]$this.SelectedItem -eq $script:SecurityFrameworks['EssentialEight'])
+        if ($script:Gui['SecProfileML']) { $script:Gui['SecProfileML'].Enabled = $on; $script:Gui['SecProfileMLLabel'].Enabled = $on }
+    })
+    $script:Gui['SecProfileML'] = $pMl; $script:Gui['SecProfileMLLabel'] = $pl2
+    $pFw.SelectedItem = $script:SecurityFrameworks[(Get-SecurityFramework -SecurityProfile $prof)]
     $script:Gui['Tips'].SetToolTip($pCls, 'Picks the ISM catalogue column; other controls go Grey')
+    $script:Gui['Tips'].SetToolTip($pFw, 'What the console and its reports show beside the ISM')
     $script:Gui['Tips'].SetToolTip($pMl, 'A failing control at or below this level is Red, above it Amber')
-    $box1.Controls.AddRange(@($pl1, $pCls, $pl2, $pMl))
+    $box1.Controls.AddRange(@($pl1, $pCls, $pl5, $pFw, $pl2, $pMl))
 
     $box2 = New-Object System.Windows.Forms.GroupBox; $box2.Text = 'Internet-facing servers';   # what to do is the caption of the list inside it
  $box2.Location = New-Object System.Drawing.Point(12, 100); $box2.Size = New-Object System.Drawing.Size(560, 230)
     $ifTicks = New-TickList -Title 'Tick the servers that face the internet' -Width 440
     $ifTicks.Panel.Dock = 'None'; $ifTicks.Panel.Location = New-Object System.Drawing.Point(12, 20); $ifTicks.Panel.Size = New-Object System.Drawing.Size(440, 200)
-    $ifTip = 'An internet-facing server: two-week patching, ML2 application control'
+    $ifTip = 'An internet-facing server has the shorter patch timeframes'
     foreach ($ctl in @($ifTicks.Panel) + @($ifTicks.Panel.Controls)) { $script:Gui['Tips'].SetToolTip($ctl, $ifTip) }
     $box2.Controls.AddRange(@($ifTicks.Panel))
 
     $pl4 = New-Object System.Windows.Forms.Label; $pl4.Text = 'Note:'; $pl4.Location = New-Object System.Drawing.Point(14, 344); $pl4.AutoSize = $true
-    $pNote = New-Object System.Windows.Forms.TextBox; $pNote.Location = New-Object System.Drawing.Point(60, 341); $pNote.Width = 500; $pNote.Text = [string]$prof.note
-    $pSave = New-GuiButton -Text 'Save settings' -X 580 -Y 336 -W 130 -H 32 -Colour 'LightGreen' -Tip 'Writes security\profile.json and recomputes every rating' -OnClick {
+    $pNote = New-Object System.Windows.Forms.TextBox; $pNote.Location = New-Object System.Drawing.Point(60, 341); $pNote.Width = 370; $pNote.Text = [string]$prof.note
+    $pSave = New-GuiButton -Text 'Save settings' -X 442 -Y 336 -W 130 -H 32 -Colour 'LightGreen' -Tip 'Writes security\profile.json and recomputes every rating' -OnClick {
         Invoke-GuiAction -Name 'Security settings' -Action { Save-SecurityProfileFromPage } }   # writes group files: not read-only
-    $pStatus = New-Object System.Windows.Forms.Label; $pStatus.Location = New-Object System.Drawing.Point(14, 380); $pStatus.AutoSize = $true; $pStatus.MaximumSize = New-Object System.Drawing.Size(980, 0); $pStatus.ForeColor = 'DimGray'
-    $pageSettings.Controls.AddRange(@($box1, $box2, $pl4, $pNote, $pSave, $pStatus))
-    $script:Gui['SecProfileClass'] = $pCls; $script:Gui['SecProfileML'] = $pMl; $script:Gui['SecProfileTicks'] = $ifTicks; $script:Gui['SecProfileNote'] = $pNote; $script:Gui['SecProfileStatus'] = $pStatus
+    $pStatus = New-Object System.Windows.Forms.Label; $pStatus.Location = New-Object System.Drawing.Point(14, 380); $pStatus.AutoSize = $true; $pStatus.MaximumSize = New-Object System.Drawing.Size(560, 0); $pStatus.ForeColor = 'DimGray'
+    $box3 = New-EssentialsDomainBox
+    $box3.Location = New-Object System.Drawing.Point(584, 8)
+    $pageSettings.Controls.AddRange(@($box1, $box2, $pl4, $pNote, $pSave, $pStatus, $box3))
+    $pageSettings.Add_Resize({
+        # the box of the domains takes what the page has left, and never less than its list needs
+        $b = $script:Gui['EssDomainBox']
+        if ($b) { $b.Size = New-Object System.Drawing.Size(([Math]::Max(560, $this.ClientSize.Width - $b.Left - 12)), ([Math]::Max(330, $this.ClientSize.Height - $b.Top - 12))) }
+    })
+    $script:Gui['SecProfileClass'] = $pCls; $script:Gui['SecProfileFramework'] = $pFw; $script:Gui['SecProfileTicks'] = $ifTicks; $script:Gui['SecProfileNote'] = $pNote; $script:Gui['SecProfileStatus'] = $pStatus
 
     # ---- Tailoring page ----
     $tgrid = New-ConsoleGrid -Columns @(@{ Name = 'Check'; Width = 95 }, @{ Name = 'Scope'; Width = 180 }, @{ Name = 'Action'; Width = 80 }, @{ Name = 'Value'; Width = 80 }, @{ Name = 'Reason'; Width = 420; Fill = $true }, @{ Name = 'By'; Width = 150 }, @{ Name = 'Date'; Width = 85 }, @{ Name = 'Review'; Width = 85 })
@@ -1556,7 +2195,7 @@ function New-SecurityConsole {
         }
     }))
     $tbar.Controls.Add((New-GuiButton -Text 'Open tailoring.json' -X 280 -Y 8 -W 140 -ReadOnly -OnClick {
-        Invoke-GuiAction -Name 'Open tailoring.json' -ReadOnly -Action { $p = Get-TailoringPath; if (-not (Test-Path -LiteralPath $p)) { Save-SecurityTailoring -Tailoring (Get-SecurityTailoring) }; Start-Process notepad.exe -ArgumentList ('"{0}"' -f $p) } }))
+        Invoke-GuiAction -Name 'Open tailoring.json' -NoRepaint -ReadOnly -Action { $p = Get-TailoringPath; if (-not (Test-Path -LiteralPath $p)) { Save-SecurityTailoring -Tailoring (Get-SecurityTailoring) }; Start-Process notepad.exe -ArgumentList ('"{0}"' -f $p) } }))
     $tbar.Controls.Add((New-GuiButton -Text 'Reload from file' -X 425 -Y 8 -W 120 -ReadOnly -OnClick { Invoke-GuiAction -Name 'Reload tailoring' -ReadOnly -Action { Clear-JsonCache } }))
     $tgrid.BringToFront()
 

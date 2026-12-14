@@ -13,6 +13,10 @@ It holds only what differs from those defaults:
     record or a maintenance activity, or not recorded
   * the running log: command and reasoning lines, size, log retention
   * warnings, safety limits and Health thresholds
+  * the Networks console (how long a connection that is not seen again
+    is kept, the Migration view, the public address ranges your network
+    uses inside) and the Shared Links console (when a licence or a
+    contract counts as ending soon)
 
 Change it on the Settings tab rather than by hand: every value is
 checked there, and every change is written to the log with who made it.
@@ -23,6 +27,35 @@ defaults.
 software-shown.json (beside it) holds the packages the Software console
 shows when the library has more than MaxSoftwareColumns - chosen in its
 Software library window.  Delete it to show the first packages by name.
+
+applications.json (beside it) holds the applications the administrators
+named on the Networks tab: the name, its servers, a note, the servers
+an administrator looked at and left apart from it (Reviewed), and - only
+where the Migration view is in use - the strategy recorded for it.
+
+portals.json (beside it) holds the links of the Shared Links tab, each with
+its category, its support details and its licences and contracts.  No
+password and no licence key belongs in it: the tab has no box for one,
+and a licence row says where the key is kept instead.
+
+tasks.json (beside it) holds the settings of the tasks of Task Scheduler
+on the Commands tab: for "Windows events to syslog" the syslog server,
+the port and protocol, the format of a message, its limits and the
+ticked categories of events.  No password belongs in it: the task runs
+as SYSTEM.
+
+applications.json, portals.json and tasks.json are shared by everybody
+who uses this toolkit folder, and each is written by its own window:
+change them there.  One that was edited by hand and can no longer be
+read is shown as empty, and the next save keeps it aside as
+<name>.unreadable-<when>.json before it writes a new one.
+
+accounts\ (beside it) holds one file per administrator, named after the
+Windows account the toolkit runs as: the accounts of their list on the
+O/S Patching tab (Accounts...) and what each is for - group files,
+domains, servers, every other server.  Names only: no password is ever
+written to it, and each window asks for a password once, when it is
+first needed.  Change it in the Accounts window.
 
 patch-runs.json (beside it) is the tool's note of every OS patch run it
 has handed to a server as a SYSTEM task and not recorded yet: server,
@@ -39,4 +72,5 @@ folder of the hub, a share or a copy, holding patches\ and software\)
 and the results folder (where that copy writes its results file).  The
 spoke asks for both at every start and offers these as the answers.
 
-settings\*.json is git-ignored: it describes YOUR environment.
+settings\*.json and settings\accounts\ are git-ignored: they describe
+YOUR environment.

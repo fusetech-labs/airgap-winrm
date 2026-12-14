@@ -6,6 +6,306 @@ All notable changes to this project are recorded here. The format follows Keep a
 The Airgap Download Toolkit in `companion\`, for the side that has internet, carries a version number of its own; its
 entries are headed *Download Toolkit*.
 
+## [2.5.0] - 11/12/2026
+
+### Added
+
+- **Networks console: network, host and application discovery.** A new tab that shows how the servers of a group hang
+  together. **Check network** reads, on each server, its adapters and addresses, the IPv4 routes, what listens on
+  which port, the connections open at that moment and the program behind each - its product, its services, its
+  account - the web addresses HTTP.sys answers, the sites of the web server (IIS), the folders it shares, and
+  Windows Firewall as it is in force. Read-only: nothing on a server is changed, nothing is left running on it, and
+  nothing is sent from one server to another to test a path. One check is one moment, so the connections of every
+  check are added up - **Readings**, **First seen**, **Last seen** - and a connection no check has seen for
+  `NetworksKeepDays` (90 days) leaves the tables. The views are Servers, Subnets, Listening ports, Connections,
+  Outside the fleet, Firewall, File shares, Hosts not in a list and Applications; traffic is named by its direction
+  at the server it is said of, ingress or egress. A double-click opens the page of a server, and **Report** writes
+  every table as one page with a CSV file per table. The reading is kept with the other saved results, and the
+  self-check of a server without WinRM takes it too.
+- **Windows Firewall, by listening port.** For every port that listens, the console says what the firewall of the
+  server does with it under the profile in force: open to any address, open to listed addresses only, blocked by a
+  rule, blocked because no rule lets it in, or bound to the server itself. The Firewall view is a few rows per
+  server; the rules behind a port are on the server's page and in the report. A block rule for a list of addresses
+  that names no port, program or service is said once per server, as a block list, and on a connection only when
+  its caller is on the list.
+- **Applications, and the candidates the readings point to.** An application is a set of servers with a name, kept
+  for the team in `settings\applications.json` and shown by tier - web, application, database - with its
+  connections in the order traffic takes. What the readings say may be an application is listed as a candidate with
+  what that rests on (**Evidence**); **Confirm candidate...** names it, on its own or as a part of an application
+  there is. **Linked with** names the servers outside an application that it has connections with, and a named
+  application linked with a server that is in none is marked **to review** until that server is made a part of it,
+  named on its own, or left apart. A server that calls more than ten servers - backup, monitoring - joins none, and
+  nothing is merged by itself.
+- **Network map.** One picture of what the checks have learnt, top to bottom: who calls in, the servers, what they
+  call. Four maps - everything, a subnet, a server, an application - and a click leads from one to the next, with
+  **Back**. **Outside the fleet** and **Common services** can be left out, and **Save as PNG...** keeps the map as
+  it is drawn. The report holds the map of everything and of the first 20 applications.
+- **Hosts not in a list, and Find hosts...** The view lists the servers and workstations that are known and that no
+  group file names: a server missing from the lists is checked, patched and reported by nobody. **Find hosts...**
+  first says what it is about to do, step by step: it reads the computer accounts of the forest by LDAP (no
+  PowerShell module), takes the addresses the Network checks saw, and asks DNS for their names. With its tick each
+  host found is sent one ping and one connection to its WinRM port that is closed at once - no logon - and the
+  **Online** column says what answered; an account that has not logged on for 90 days and does not answer is a
+  **Stale record**. The ticked hosts go into a group file, an existing one or a new one. A double-click opens the
+  page of a host, and the hosts are drawn on the Network map, the stale ones in grey. A domain outside the forest
+  is read with the account the Accounts window has for it.
+- **A public address is never asked.** DNS is asked for a name, and a host whether it is online, only for an
+  address in a private range or in a subnet of the listed servers. A public range that your network uses inside is
+  named on the Settings tab (*Public ranges used inside this network*, `NetworksInsideRanges`, /8 or narrower) and
+  then counts as a private one.
+- **File shares.** The folders each server shares, a row per share with the path it is reached by (the UNC path),
+  the folder behind it and its description - as a view, on the server's page and in the report. The permissions of
+  a share are not read.
+- **Migration facts, for those who plan a move.** Not shown unless *Cloud migration: show the facts view and the
+  strategy column* is ticked on the Settings tab. The view lists, per server, the facts an assessment asks for from
+  what the consoles have read, and **Record strategy...** keeps the strategy chosen for a named application. The
+  toolkit records the choice; it does not make or suggest one.
+- **Shared Links console.** A new tab for what a team otherwise keeps in bookmarks and mail: the links to the web
+  consoles of the environment, kept for the team in `settings\portals.json`, each with its support details and its
+  licences and contracts. **Support and licences** is one table with what ends first at the top; a licence or
+  contract counts as ending soon `PortalLicenceWarnDays` (60 days) before its end. No password and no licence key
+  is kept here: there is no box for one, and a text that looks like a licence key is refused. **Find portals...**
+  offers the web consoles the listed servers host, from the Network readings; with its first tick it runs Find
+  hosts and offers the hosts in no list that are known as an appliance by name or by a console port a server was
+  seen to call, and with its second tick it asks those hosts for the title of their web page - one request without
+  a logon. Nothing is added that is not ticked.
+- **Remote Desktop, from the Shared Links tab.** Every server of the group files is a line, and one click starts the
+  Remote Desktop program of Windows for it as the account the toolkit has for that server. For an account whose
+  password the window holds, the logon is handed to Windows for that one start - through the credential store of
+  your Windows session, never on a command line and never in a file - and taken back when the program has gone,
+  after 30 seconds, or when the window closes. A logon you saved for a server yourself is never changed.
+- **Accounts: an account for a server, a domain, a group file, or every other server.** One **Accounts...** button
+  opens the list of the administrator's accounts with what each is for. A server is asked with the account
+  assigned to it by name, else the one of its domain, of its group file, of every other server, else your Windows
+  login - and nothing falls back to another account. The names are saved per administrator in `settings\accounts\`;
+  a password is held in the memory of the window only and is never written to disk. The window summarises by group
+  file and lists no server unless one waits. An account and its password are asked for in a window of the toolkit.
+- **The first logon of an account.** An account logs on to one server before its other servers are asked. Refused
+  there, it is not used again in that window until its password is entered again, so a mistyped password costs one
+  failed logon and cannot lock the account out. A server whose WinRM port takes no connection is sent no logon; an
+  account that has not worked anywhere is never sent to several servers at once; and after a refusal the next try
+  goes to another server first.
+- **A server of another forest.** Where Kerberos has no ticket for a server because its domain is outside the forest
+  of this computer, the toolkit says so in plain words and asks once for an account of that domain. The account is
+  used for the servers of that domain only; nothing is added to `TrustedHosts`.
+- **Security console: the ISM of December 2026.** The checks are modelled on the December 2026 release of the ISM
+  (`data\ism-catalogue.psd1`, 1,179 controls). That release marks no Essential Eight maturity levels, and it counts
+  the time to patch from the day an update is released. The patch checks follow it:
+  - **SEC-PAT-01**: the oldest cumulative update a server lacks has been out for no longer than two weeks, seven
+    days on an internet-facing server (ISM-2190, ISM-2189).
+  - **SEC-PAT-03**: the shorter times, by what Microsoft says of each update a server lacks - seven days where a
+    vulnerability it fixes is rated critical and 48 hours where one is reported as exploited (ISM-2188, ISM-2186),
+    48 hours and 24 hours on an internet-facing server (ISM-2187, ISM-2185). Where the rating is not known the row
+    says so and judges nothing.
+  - **SEC-PAT-04** and **SEC-PAT-05**: the newest update a server has is verified - a status check read the build
+    it brings (ISM-2195) - and was read in effect within its own timeframe (ISM-2198). SEC-PAT-05 fails only where
+    a status check after the timeframe still read the update missing; where the checks on record cannot tell, the
+    row says so.
+
+  The two vulnerability scanner rows cite the controls that took the place of the rescinded ones (ISM-2203,
+  ISM-2202).
+- **ASD Essentials view.** The Security console starts in the view of ASD Essentials for enterprise IT (October
+  2026): 28 principles, 58 actions, eight domains. A new page, **ASD Essentials**, lists the domains with the
+  number of principles at each rating and, below, the actions of the domain picked. For each action the page
+  shows what the audit read on the servers of the domain, for the checks that count as evidence for it
+  (`data\essentials-evidence.psd1`). **Rate action...** records the assessor's rating - not assessed, not
+  effective, partially effective, fully effective - with its evidence, the reason, the name and the date
+  (`security\essentials-ratings.json`). A rating of not effective needs no evidence. The ratings in force are
+  rolled up by ASD's rules. **Assessment report...** writes the summary by domain and every rating with its
+  evidence as one HTML file.
+- **A survey of the actions an assessor rates.** **Run survey...** on the ASD Essentials page walks through the
+  actions that have no rating in force or hold an answer an assessor recorded, one question at a time, for the
+  domain picked or for every domain. It opens on the first question still to answer, where the last run left
+  off; the list at its head pulls up any other, and a question answered before opens on its answer, to be
+  adjusted. A page shows what the action asks, the ISM controls ASD names as potential evidence sources, what is
+  on record for each of its domains, and ASD's indicators of good practice beside each rating as examples of
+  fully, partially and not effective. An answer is a rating with its evidence and, below fully effective, the
+  gaps found; where nothing is on record, an answer of not effective opens on the reason *No evidence exists.*
+  **Same answer for every domain** records it for every domain of the action without an answer and, where an
+  answer is pulled up, for those that hold the same one - never over an answer that differs; otherwise the
+  question is asked domain by domain. Each answer is recorded as it is given, an answer that lacks something
+  shows the box that is missing, and a domain the audit alone has rated is never changed.
+- **A server's domains, by what the audit shows.** The toolkit places every server in its ASD Essentials domains
+  by rules (`data\essentials-domains.psd1`): a domain controller or a certification authority in Identity
+  services, an internet-facing server in Boundary services, an update server or the computer the toolkit runs on
+  in Privileged environments, and so on; a server no rule places is in Business systems. The box **ASD Essentials
+  domains** on the Security profile page lists the servers with what placed each. **Set domains (ticked)**
+  sets the domains of servers, kept on the group-file line (`; essentials: identity, privileged`), and **Set for
+  group...** those of a whole group file, kept as a directive (`# essentials: critical`) and added to what the
+  audit shows of each of its servers.
+- **The audit's own rating.** For eight actions its checks read directly - configuration baselines, the record of
+  administrative actions, patch timeframes, application control, minimum privileges, default and unused accounts,
+  legacy authentication protocols, unique credentials - the audit rates the action per domain as not effective
+  or partially effective, by ASD's indicators of good practice, and says *no gap found* where nothing is short.
+  It never rates an action fully effective, and a rating an assessor records stands in place of it.
+- **Statements of "fully effective" in evidence.** Some of ASD's statements of *fully effective* say what a
+  check reads - the time source of the logs, the hardening values met, audit logging of administrative actions,
+  application control, default accounts, legacy authentication protocols, unique credentials of local
+  administrators: seven actions have one. Such a statement is in evidence for a domain when every result of the
+  checks that speak to it is met on the audited servers of the domain. The column **In evidence** names it
+  (*FE-1*) in green on the ASD Essentials page, in the survey and in the assessment report, and the action's page
+  says what it rests on. A rating of partially or fully effective opens an empty Evidence box on it, in the
+  rating window and in the survey. It is evidence for the assessor and never a rating: the rating in force and
+  the chart stay as they are.
+- **Where a principle stands, and the controls behind an action.** By ASD's rule a principle takes a rating once
+  every one of its actions is rated, or one is not effective. The domains say how many principles are **Part
+  rated** - not assessed yet, with a rated action - each action says where its principle stands (*Not assessed
+  (1 of 3 rated)*), and the chart draws the actions of a domain by rating under its principles. The column **ISM
+  controls** says how many of the controls ASD's evidence guide names for an action a check cites, and which;
+  the assessment report lists the checks and controls behind each action.
+- **What the toolkit itself puts in place.** For ten actions the toolkit does part of what ASD asks and keeps a
+  record an assessor can read: the hosts Find hosts found, the inventory, the written baseline of the audit and
+  each audit run, the change log, the status checks and the vendor's ratings, the installs, an update read in
+  effect after its install, the scripts and tasks audit, and the signature and SHA-256 of every update file and
+  installer. The action's row and its page say what is on record now and what that leaves open. It is evidence
+  only: the audit's own rating does not count it.
+- **A box while the Security console works.** While the console works out the checks of three or more audited
+  servers, a box in front of the window counts the servers off. What was worked out for a server is kept until
+  an audit of that server, the profile, the tailoring, a data file or a group file changes: a rating, a report,
+  a window closed with Cancel and the other consoles do not make the console work it out again.
+- **Essential Eight view.** **Framework** on the Security profile page switches the console to the Essential Eight:
+  the maturity levels as the ISM of September 2026 marked them (`data\essential-eight.psd1`), the maturity target,
+  the Essential Eight chart, and the Essential Eight patch timeframes of one month and two weeks (SEC-PAT-02).
+- **What Microsoft says of each cumulative update.** The Download Toolkit writes `update-ratings.json` on the
+  internet side (*Download Toolkit [1.2]* below). Carried across into `patches\`, it gives the patch checks every
+  cumulative update of the last months for a build, the day each was released, and how many of the vulnerabilities
+  it fixes are rated critical or reported as exploited. Without the file the checks go by the entry kept by hand in
+  `data\product-patches.psd1`. The page of a server on the O/S Patching tab lists the updates known for its build -
+  in effect or missing, with the first status check that read each in effect - and the Security report has the
+  table *Operating system updates*.
+- **Find hosts leaves a record, and a check reads it.** Find hosts writes what it read and what it came to into
+  `security\asset-discovery.json`: when, by whom, which directories, the hosts in no list by kind. SEC-AST-01
+  (ISM-2171) reads the record and is amber while a server in use is in no list, or a directory was not read.
+- **DNS servers.** The Roles collector reads a DNS server with the server's own DnsServer commands: its zones and
+  whether each is signed, recursion, the forwarders, the DNSSEC setting and the trust anchors. No name is looked
+  up. SEC-DNS-01: the forward lookup zones the server is the primary of are signed with DNSSEC (ISM-2231).
+  SEC-DNS-02: a server that resolves for others validates with DNSSEC (ISM-2232). The server's page on the Health
+  tab and the Health report show what was read.
+- **Reboot: who is logged on.** After the change record, **Reboot (ticked)** asks the servers about to restart who
+  is logged on (`quser`, read-only). Nobody on any of them: the reboot goes ahead. Otherwise a window lists the
+  sessions with three buttons: **Message, reboot in 60 s** - the message, offered with the change number in it,
+  appears in every session once the server has taken the restart - **Reboot now**, and **Abort**.
+- **Software console: Tick to update, and Updates only.** Two switches in the frame of the installer list. With an
+  installer ticked, **Tick to update** ticks exactly the servers that have an older copy; it goes off by itself when
+  the ticked rows are no longer those servers. **Updates only** is switched on with it: the plan then leaves out a
+  package on every server that does not have it.
+- **Commands console: Task Scheduler, and Windows events to syslog.** **Task Scheduler...** puts a script of the
+  toolkit's new `tasks\` folder on servers as a scheduled task that runs as SYSTEM, from the moment it is deployed
+  and after every start of the server; no account is asked for and no password is kept. The servers are ticked in
+  its own window, group file by group file, each with where the task stands on it; the buttons are in the order of
+  the work - **Settings...**, what asks, what changes - and each waits until a press makes sense. One task ships:
+  **Windows events to syslog** (`tasks\Send-EventsToSyslog.ps1`) sends the ticked categories of Windows events to a
+  syslog server as they are written - by tcp, with UDP while the server does not answer, by udp, or by TLS 1.2; an
+  RFC 5424 or RFC 3164 header and the event in one of five forms: JSON, name=value pairs, the line of a Snare
+  agent, the event's XML (what the Splunk Add-on for Microsoft Windows reads as `XmlWinEventLog`), or CEF (what the
+  Syslog Collector of Cortex XSIAM reads by itself); **Format guide** in the settings says which form which SIEM
+  product reads and what is set on its side. The account of a Snare line is the name Windows gives for the SID of
+  the event, and a message by UDP is at most 4,000 bytes unless the settings say otherwise. What is sent is decided
+  by event queries (`data\syslog-events.psd1`): 28 categories are the queries of the Windows Event Forwarding
+  subscriptions ASD publishes with its guidance *Windows event logging and forwarding*, ticked as ASD enables them
+  (**ASD defaults** puts those ticks back; **Category guide** lists them, with the addresses ASD publishes them
+  at and the controls of the ASD ISM that name such events), seven were added by the toolkit, and an
+  event that no ticked category selects is never read. The Windows event log is the buffer: while the syslog
+  server is away nothing is lost, and the task goes on where it stopped.
+  **Check** says where the task stands on every server - in place, outdated,
+  stopped, not connected, changed on the server - as counts by group file and, for the group file that is selected,
+  server by server; a double-click on a server opens its page. **Estimate volume** counts what the ticks would send
+  in a day, by category and by group file, before anything is deployed; **Test connection** has each server make
+  one connection to the syslog server. **Deploy and start**, **Start**, **Stop** and **Remove** are changes: a
+  change record (the new action *Scheduled task*), a confirmation naming the servers, the change log, and on the
+  server Application event 950 and `change-log.txt`. **Start** is for a task that **Stop** has stopped. Before a
+  deployment a
+  script that restarts or shuts down a server, or that was changed after it was signed, is refused; servers where
+  Trellix Solidcore is enforcing, and servers that could not reach the syslog server, are named and need their own
+  Yes. The settings are kept for the team in `settings\tasks.json`; `Sign-Toolkit.ps1` and the About tab cover the
+  scripts of `tasks\`; a server's page on the Health tab and **Report** show what was read. SEC-LOG-01 takes a task
+  that is in place, connected by tcp or tls and reading the Security log as evidence that security events are
+  forwarded.
+- **Where do I get patches?** and **Where do I get software?** start with the two companion tools for the
+  internet-side PC and a new picture, *Across the air gap* (`images\12-across-the-air-gap.png`, also in the Code
+  Tour). **Open companion folder** on the window's bar opens `companion\` in Explorer.
+- **Every grid sorts by its headings.** A click on a column heading sorts the rows by that column, a second click
+  turns the order round, a third puts the rows back in the order of the list. The order holds through the next
+  check.
+
+### Changed
+
+- **Set credentials and Clear credentials are gone.** The account they set went to every server, whatever was
+  ticked. **Accounts...** takes their place; an account for all servers is one assigned to *every other server*.
+- **The credential prompt after a refused login is for the servers that refused.** The account entered is assigned
+  to those servers by name and to no other.
+- **Ten tabs.** Networks and Shared Links stand between Security and Commands.
+- **Security console: red means a failed High-severity check.** A failed check inside the Essential Eight maturity
+  target is red in the Essential Eight view only; the ASD Essentials view has no levels and no target.
+- **The patch timeframe check counts from the oldest update a server lacks**, not from the newest one known.
+- **The grey notes under the patch list and under the installer list are gone**, and the buttons below them stand
+  higher. **Open patches folder** and **Open software folder** show the folders; an installer that cannot be used
+  is still said in one dark red line.
+- **Migrate from a previous version** also carries each administrator's list of accounts and the team's
+  `applications.json` and `portals.json`.
+- **The toolkit's folder on a server is `C:\WinRMToolkit`.** It was `C:\PatchStaging` (`RemoteStaging` in
+  `lib\01-Config.ps1`). Nothing on a server moves by itself: 2.5 reads and writes the new folder, and the old one
+  stays where an earlier version worked until it is given up. `Remove-OldToolkitFolder` - a command of the
+  toolkit's own, in the cheat sheet of the Commands tab under *The folder of a version before 2.5* - moves the
+  records of the old folder into the new one (the change log in front of the new one's lines, the run and result
+  files, the logs) and deletes the old folder with what was staged in it. It asks for a change record like every
+  command that may change a server, is not done on a server where a run of the toolkit is going, and never
+  follows a link. **Migrate from a previous version** offers to run it on every server of the lists once the copy
+  is done - it asks first - and its report says what became of the folder, by outcome.
+- **The ten screenshots are of version 2.5** - the README shows two of them, the manual all ten: every console as
+  it is now, taken from the running window with the results of a test fleet; the servers' names and the login are
+  blurred, as before.
+
+### Fixed
+
+- **An update that Windows lists without an install date no longer fails the status check.** The date reads
+  "unknown date".
+- **A console that loads behind its box no longer stands still while servers come back from a reboot.** The check
+  that runs by itself after a reboot could start in the middle of the loading and hold the box until every server
+  had answered. It now starts when the loading has finished, and so does the watch of a running install; one line
+  in the log says a server is back and its check is waiting.
+- **A command asked of a server marked "winrm: no" says so.** The output pane and the change log gave "not run -
+  an install is running there" for it.
+- **H-TIM-01 gives the server's reason when the Windows Time service could not be read.** The check itself failed
+  to run in that case.
+- **The log line of Check health counts the errors of the right hours.** It named the hours of the failed-logon
+  window beside the count of error events, which has a setting of its own.
+
+## Download Toolkit [1.2] - 2026-12-13
+
+### Added
+
+- **What Microsoft says of each Windows cumulative update**, for the Security console of the WinRM toolkit. A run of
+  *Check and download* looks up the month's cumulative updates in Microsoft's Security Update Guide - how many
+  vulnerabilities each fixes, how many of them are rated Critical, how many are reported as exploited - and writes
+  `patches\update-ratings.json` into the library, with the build number each update brings and the day the Update
+  Catalog says it was released. The two months before are added the first time, and entries stay for thirteen
+  months. A month's document (about 20 MB) is fetched again only when Microsoft has changed it. The details page of
+  a Windows cumulative update row lists what the file holds for its build. *Read what Microsoft says of the month's
+  Windows updates* on the Settings tab switches the step off, and then `api.msrc.microsoft.com` is never asked.
+  When the guide does not answer, the run fails and says so; the update files are not affected.
+- **7-Zip in the product list, not ticked.** The x64 MSI comes from the author's releases on GitHub, which the
+  download page of 7-zip.org links, and is checked against the SHA256 that release list publishes. 7-Zip's
+  installers carry no Authenticode signature, so `data\products.psd1` has a field for such a product:
+  `Unsigned = $true`. Its file is kept without a signature only when the published SHA256 matches, and is deleted
+  when the source publishes none; a file that does carry a signature must carry a valid one. The Signers column of
+  the Products tab says *not signed - SHA256 only*, the file's row in the library *not signed*, and the manifest
+  keeps *not signed by its vendor* with what was checked. The simple companion has the row too: it reads the newest
+  version and the SHA256 from the same list, and says that the file carries no signature. On the offline side the
+  Software console installs the file only from a package registered with the tick **Allow it unsigned**.
+- **Management Studio: its installer fetched and checked.** From version 21 on SQL Server Management Studio has no
+  installer file that holds the product; offline it is a folder (a *layout*) that Microsoft's `vs_SSMS.exe` builds
+  on a PC with internet. A new entry, not ticked, reads the newest release of version 22 from Microsoft's channel
+  list, fetches that installer and checks its signature; the row says *Download* when a new release is out.
+  Building the layout with it stays a person's step. `FileName` in `data\products.psd1` names the file a link is
+  kept under where its own file name is the same for every version. The simple companion's row links Microsoft's
+  page for the layout (*Offline layout*), and `SOURCES.md` has what was read.
+
+### Fixed
+
+- **The summary of the Library report counts every row.** Rows with the verdicts *Unverified*, *Stale* and *By
+  hand* were in its table and in no line of the summary.
+
 ## [2.4.0] - 04/12/2026
 
 ### Added

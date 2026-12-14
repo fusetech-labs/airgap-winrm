@@ -10,8 +10,9 @@
 #    * the file name (without .txt) becomes the group name
 #    * "; winrm: no" after a name (or "# winrm: no" for the whole file): the server is never called over WinRM -
 #      its results come from its own self-check (14-State.ps1), imported on the O/S Patching tab
-#  A .txt file that contains lines that do not look like host names is
-#  ignored, so a README or other text file is never mistaken for a list.
+#  A .txt file that is mostly not host names is ignored, so a README or
+#  other text file is never mistaken for a list; a few odd lines in a list
+#  are skipped and named in the log.
 # =====================================================================
 
 # ---------------------------------------------------------------------
@@ -99,9 +100,10 @@ function Get-ThisComputerDomain {
 function Read-GroupFile {
     # One group file -> a group object, or $null when the file is not a server list.
     #   server lines:   name[; key: value[; key: value ...]][  # comment]      e.g.  srv-web01.corp.local; soe: Web tier
-    #   directives:     # class: <name>   # soe: <name>   # winrm: no      (group-wide fallbacks for lines without their own)
-    # Per-line keys live in Attributes[<name, lower case>] = @{ key = value }; 'soe', 'class' and 'winrm' are the ones the
-    # consoles read today (Get-ServerAttribute); any other key is kept for later use.
+    #   directives:     # class: <name>   # soe: <name>   # winrm: no   # essentials: <domains>
+    #                   (group-wide: they hold for the lines without an entry of their own)
+    # Per-line keys live in Attributes[<name, lower case>] = @{ key = value }; 'soe', 'class', 'winrm' and 'essentials' are
+    # the ones the consoles read today (Get-ServerAttribute); any other key is kept for later use.
     param([string]$Path)
     $file = Get-Item -LiteralPath $Path
     $servers = @(); $attributes = @{}; $withOwn = 0
@@ -109,11 +111,12 @@ function Read-GroupFile {
     $class = ''      # "# class: internet-facing"  -> patch timeframes and application control expectations
     $soe = ''        # "# soe: Web tier"           -> the SOE standard this group is compared against
     $winrm = ''      # "# winrm: no"               -> no server of this file is called over WinRM (self-check results)
+    $essentials = '' # "# essentials: critical"    -> the ASD Essentials domains of the group's servers (44-Security-Essentials.ps1)
     foreach ($raw in @(Get-Content -LiteralPath $file.FullName)) {
         $lineNo++
-        if ($raw -match '^\s*#\s*(class|soe|winrm)\s*:\s*(.+?)\s*$') {      # directives live in comment lines
+        if ($raw -match '^\s*#\s*(class|soe|winrm|essentials)\s*:\s*(.+?)\s*$') {      # directives live in comment lines
             $val = ($Matches[2] -replace '\s+#.*$', '').Trim()
-            if ($Matches[1] -eq 'class') { $class = $val } elseif ($Matches[1] -eq 'winrm') { $winrm = $val } else { $soe = $val }
+            if ($Matches[1] -eq 'class') { $class = $val } elseif ($Matches[1] -eq 'winrm') { $winrm = $val } elseif ($Matches[1] -eq 'essentials') { $essentials = $val } else { $soe = $val }
             continue
         }
         $line = ($raw -split '#')[0].Trim()          # drop comments and whitespace
@@ -155,12 +158,14 @@ function Read-GroupFile {
         Class      = $class
         Soe        = $soe
         Winrm      = $winrm
+        Essentials = $essentials
         Attributes = $attributes
     }
     $extra = ''
     if ($class) { $extra += ", class: $class" }
     if ($soe) { $extra += ", SOE standard: $soe" }
     if ($winrm) { $extra += ", winrm: $winrm" }
+    if ($essentials) { $extra += ", essentials: $essentials" }
     if ($withOwn -gt 0) { $extra += (", {0} line(s) with their own settings" -f $withOwn) }
     Write-PatchLog ("Group '{0}' loaded with {1} server(s) from {2}{3}" -f $file.BaseName, $servers.Count, $file.Name, $extra) 'INFO'
     $noWinrm = @($servers | Where-Object { $own = $attributes[$_.ToLower()]; (Test-WinrmOffValue $(if ($own -and $own['winrm']) { $own['winrm'] } else { $winrm })) })
@@ -185,12 +190,12 @@ function Test-GroupFileName {
 }
 
 function Get-PatchGroups {
-    # Returns one object per group:  Name, File, Servers (array of strings), Class, Soe, Winrm, Attributes (Read-GroupFile).
+    # Returns one object per group:  Name, File, Servers (array of strings), Class, Soe, Winrm, Essentials, Attributes (Read-GroupFile).
     # A spoke (Start-WinRMToolkit.ps1 -Spoke, 14-State.ps1) has one group, "This computer", with its own name: it checks and
     # patches the computer it runs on, from the hub's patches and software, and never calls another server.
     $groups = @()
     if ($script:SpokeMode) {
-        $groups += [pscustomobject]@{ Name = 'This computer'; File = ''; Servers = @((Get-ThisComputerFqdn)); Class = ''; Soe = ''; Winrm = ''; Attributes = @{} }
+        $groups += [pscustomobject]@{ Name = 'This computer'; File = ''; Servers = @((Get-ThisComputerFqdn)); Class = ''; Soe = ''; Winrm = ''; Essentials = ''; Attributes = @{} }
         Write-PatchLog ("Spoke: the server list is this computer, {0} - the group files of the hub are not read here" -f (Get-ThisComputerFqdn)) 'INFO'
         $script:Groups = $groups
         return $groups
@@ -221,7 +226,7 @@ function Get-PatchGroups {
 }
 
 function Test-WinrmOffValue {
-    # The values of "winrm:" that mean "never over WinRM": no, off, none, false, 0, disabled, self-check
+    # The values of "winrm:" that mean "never over WinRM": no, off, none, false, 0, disabled, self-check, selfcheck
     param([string]$Value)
     return (([string]$Value).Trim().ToLower() -in 'no', 'off', 'none', 'false', '0', 'disabled', 'self-check', 'selfcheck')
 }
@@ -295,7 +300,7 @@ function Set-RemoteDisabledMark {
 
 function Get-ServerAttribute {
     # A server's setting by key: its own "; key: value" on the group-file line first, else the group's directive
-    # ("# soe:" / "# class:" / "# winrm:") for the three keys that have one, else ''.  The FIRST group file that lists the
+    # ("# soe:" / "# class:" / "# winrm:" / "# essentials:") for the four keys that have one, else ''.  The FIRST group file that lists the
     # server decides - the Health and Security pages write and read that one.  A different value in a later file is a
     # conflict: said once per server, key and file in the log, so a hand-written directive is never lost in silence.
     param([string]$Name, [string]$Key)
@@ -308,6 +313,7 @@ function Get-ServerAttribute {
         if ($k -eq 'soe') { return [string]$g.Soe }
         if ($k -eq 'class') { return [string]$g.Class }
         if ($k -eq 'winrm' -and $g.PSObject.Properties['Winrm']) { return [string]$g.Winrm }
+        if ($k -eq 'essentials' -and $g.PSObject.Properties['Essentials']) { return [string]$g.Essentials }
         return ''
     }
     $value = & $pick $groups[0]
@@ -376,6 +382,52 @@ function Set-ServerAttribute {
     [System.IO.File]::WriteAllLines($File, [string[]]$out, $enc)
     $leaf = Split-Path $File -Leaf
     if ($Value) { Write-PatchLog ("{0}: '{1}; {2}: {3}' written" -f $leaf, $Server, $k, $Value) 'OK' } else { Write-PatchLog ("{0}: '{1}: ...' removed from the line of {2}" -f $leaf, $k, $Server) 'OK' }
+}
+
+function Set-GroupDirective {
+    # Writes (or removes, with an empty -Value) one "# key: value" directive of a group file: the line that holds the
+    # key is replaced, a second one is taken out, and a new directive goes under the comment lines at the top of the
+    # file, above the first server.  Everything else in the file is kept as it is.
+    param([string]$File, [string]$Key, [string]$Value = '')
+    if (-not $File -or -not (Test-Path -LiteralPath $File)) { throw "group file '$File' not found" }
+    $k = ([string]$Key).Trim().ToLower(); $Value = ([string]$Value).Trim()
+    if ($k -notin 'class', 'soe', 'winrm', 'essentials') { throw "'$Key' is not a directive of a group file" }
+    if ($Value -match '[#;\r\n]') { throw "a directive value cannot contain '#', ';' or a line break" }
+    $enc = Get-TextFileEncoding -Path $File
+    if ($Value -match '[^\x00-\x7F]' -and $enc.WebName -eq 'utf-8' -and $enc.GetPreamble().Length -eq 0) { $enc = New-Object System.Text.UTF8Encoding $true }   # Get-Content reads UTF-8 only with a BOM
+    $out = New-Object System.Collections.Generic.List[string]
+    $done = $false; $firstServer = -1
+    foreach ($raw in @([System.IO.File]::ReadAllLines($File, $enc))) {
+        if ($raw -match ('^\s*#\s*' + $k + '\s*:')) {
+            if ($Value -and -not $done) { $out.Add('# ' + $k + ': ' + $Value) }
+            $done = $true
+            continue
+        }
+        if ($firstServer -lt 0 -and ($raw -split '#')[0].Trim()) { $firstServer = $out.Count }
+        $out.Add($raw)
+    }
+    if ($Value -and -not $done) {
+        $at = $out.Count
+        if ($firstServer -ge 0) { $at = $firstServer; while ($at -gt 0 -and -not $out[$at - 1].Trim()) { $at-- } }   # above the blank lines that part the heading from the servers
+        $out.Insert($at, '# ' + $k + ': ' + $Value)
+    }
+    [System.IO.File]::WriteAllLines($File, [string[]]$out, $enc)
+    $leaf = Split-Path $File -Leaf
+    if ($Value) { Write-PatchLog ("{0}: '# {1}: {2}' written" -f $leaf, $k, $Value) 'OK' } else { Write-PatchLog ("{0}: the '# {1}:' directive removed" -f $leaf, $k) 'OK' }
+}
+
+function Update-GroupsFromFiles {
+    # Reads the group files named again, each in its place in the loaded list.  The list itself stays the same list,
+    # so a page that follows it (the internet-facing ticks) is not rebuilt; the index of names is.
+    param([string[]]$Files)
+    $want = @(@($Files) | Where-Object { $_ } | Select-Object -Unique)
+    if ($want.Count -eq 0) { return }
+    for ($i = 0; $i -lt @($script:Groups).Count; $i++) {
+        if ($want -notcontains [string]$script:Groups[$i].File) { continue }
+        $fresh = Read-GroupFile -Path $script:Groups[$i].File
+        if ($fresh) { $script:Groups[$i] = $fresh }
+    }
+    $script:GroupIndex = $null
 }
 
 function Get-ServerGroup {

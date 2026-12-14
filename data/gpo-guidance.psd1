@@ -27,7 +27,7 @@
     #    Probes   the impact checks run on each server (lib\45-Security-Gpo.ps1):
     #             their answer decides the outcome - red = impact found (in
     #             use), amber = check first, blue = no impact found.  Green is
-    #             only ever "Enforced": a GPO already sets the value
+    #             only ever "Enforced" or "Compliant": the value is in place
     #  Paths follow the Group Policy Management Editor in Server 2019 / 2022.
     #  Values follow ASD's Windows hardening guidance and the Microsoft
     #  security baseline, like data\security-settings.psd1.

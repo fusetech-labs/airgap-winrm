@@ -1,0 +1,1904 @@
+﻿# =====================================================================
+#  81-Commands-Tasks.ps1  -  TASK SCHEDULER (THE COMMANDS CONSOLE)
+#  Airgap WinRM Toolkit  -  Copyright Fusetech
+#  SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# ---------------------------------------------------------------------
+#  The "Task Scheduler..." button of the Commands console: a script of
+#  the toolkit's tasks\ folder, put on servers as a scheduled task that
+#  runs there as SYSTEM - from the moment it is deployed and after every
+#  start of the server.  One task ships with the toolkit:
+#    Windows events to syslog   tasks\Send-EventsToSyslog.ps1 sends the
+#                               ticked categories of Windows events to a
+#                               syslog server as they are written
+#  What a deployment leaves on a server:
+#    <staging>\tasks\<task>\    the script, config.json (what to send and
+#                               where to), deployed.txt (what was put
+#                               there, by whom, under which change), and
+#                               the script's own state.json and sender.log
+#    \WinRMToolkitTasks\<task>  the scheduled task.  A folder of its own:
+#                               a running task under \WinRMToolkit\ is an
+#                               install or a software run to the status
+#                               check, and would hold up patching
+#  The task starts PowerShell with the script's text read from the file
+#  (-Command), as the install tasks do: an execution policy that refuses
+#  unsigned script files does not stand in its way, and the folder the
+#  text sits in is for administrators only.
+#  Deploy, Start, Stop and Remove change a server: a change record
+#  (Settings tab, "Scheduled task"), a confirmation naming the servers,
+#  then the change log, Application event 950 and change-log.txt on the
+#  server.  Check, Estimate volume and Test connection only read.
+#  Before a deployment: a script that restarts or shuts down a server,
+#  or that was changed after it was signed, is refused; servers where
+#  Trellix Solidcore is enforcing are named and need their own Yes; and
+#  each server tries one connection to the syslog server.
+#  The window shows the group files with how many of their servers stand
+#  where, and the servers of the group file that is selected, each with
+#  where the task stands on it.  The servers a button acts on are ticked
+#  in the window itself.  The settings are settings\tasks.json.
+# ---------------------------------------------------------------------
+#  REVIEW RECORD  -  81-Commands-Tasks.ps1
+#  New 2026-12-14 (version 2.5).  RemoteTaskCheckScript,
+#  RemoteTaskDeployScript, RemoteTaskControlScript and
+#  RemoteTaskProbeScript run ON the servers.  The first and the last only
+#  read; the probe runs the task's script in its Estimate and
+#  TestConnection modes, which write nothing.  Nothing here restarts a
+#  server, and no account or password is kept: the task runs as SYSTEM.
+#  Full code review of version 2.5, 2026-12-14 (CR36, see CODE-REVIEW.md).
+#  Changed here: CR36-08 the page of a server gives the state its row in
+#  the window and in the report gives (Get-TaskDeployShas).
+#  Review of the settings window and its guides, 2026-12-15 (CR37, see
+#  CODE-REVIEW.md): the frames MESSAGE FORMAT and LIMITS, Format guide and
+#  Category guide (Show-TaskGuide), ASD defaults, and the limit of a
+#  message by UDP (UdpMaxBytes).
+#  2026-12-15 (CR38, see CODE-REVIEW.md): a task folder that holds nothing,
+#  or a log and no more, counts as "the files of the task are not there".
+#  2026-12-15 (CR39, see CODE-REVIEW.md): the Category guide gives the
+#  addresses of ASD's guidance and subscription files and the controls of
+#  the ASD ISM that name a kind of event a category selects
+#  (Get-SyslogReferences).
+#  ---------------------------------------------------------------------
+#  HUMAN REVIEW  (fill in by hand and keep it in the file)
+#  Reviewer   : _____________CF_________________   Date : _________15-12-2026_____________
+#  Verdict    : [X] Approved   [ ] Approved with comments   [ ] Changes required
+#  Checked    : [ ] a deployment   [ ] a check   [ ] a removal   [ ] what reaches the syslog server
+#  Comments   :
+#    -
+# =====================================================================
+
+$script:TaskSchedulerFolder = '\WinRMToolkitTasks\'
+$script:TaskChangeAction = 'Scheduled task'
+$script:TaskCatalogue = @(
+    @{ Id = 'EventsToSyslog'; Name = 'Windows events to syslog'; Script = 'Send-EventsToSyslog.ps1'
+       About = 'Sends the ticked categories of Windows events to a syslog server as they are written' }
+)
+# What a script of the tasks\ folder may not call: nothing the toolkit puts on a server restarts it by itself.
+$script:TaskRestartCommands = @('Restart-Computer', 'Stop-Computer', 'shutdown', 'psshutdown', 'wininit', 'tsshutdn')
+$script:TaskSettingsDefaults = [ordered]@{ Server = ''; Port = 514; Protocol = 'tcp'; UdpFallback = $true; UdpPort = 514; UdpMaxBytes = 4000; Format = 'rfc5424'; Body = 'json'
+    Description = $false; MaxPerSecond = 200; BackfillHours = 0; TlsName = ''; TlsPin = ''; Categories = $null }
+# The lists a server's answer to the check is made of (RemoteTaskCheckScript), by their columns.
+$script:TaskLineColumns = @('Id', 'Present', 'TaskState', 'LastRun', 'LastResult', 'RunAs', 'HasFolder', 'ScriptSha', 'ConfigSha', 'ActionSha', 'Version', 'DeployedAt', 'DeployedBy',
+    'DeployedScriptSha', 'DeployedConfigSha', 'DeployedActionSha', 'StateAgeSec')
+$script:TaskLogColumns = @('Id', 'Log', 'State', 'LastId', 'Sent', 'Skipped', 'GapRecords', 'GapAt', 'LastEventAt', 'Behind', 'Note')
+$script:TaskEstimateColumns = @('Label', 'Log', 'Count', 'Average', 'State', 'Hours')
+$script:TaskScriptCache = @{}
+
+# ---------------------------------------------------------------------
+#  THE TASKS, THEIR SETTINGS AND WHAT THEY SEND
+# ---------------------------------------------------------------------
+function Get-TaskCatalogue {
+    # The tasks Task Scheduler offers: each one a script of the tasks\ folder.
+    return @($script:TaskCatalogue | ForEach-Object { [pscustomobject]$_ })
+}
+
+function Get-TextSha256 {
+    # The SHA256 of a text as it is written on a server: UTF-8, no byte order mark.
+    param([string]$Text)
+    $algo = [System.Security.Cryptography.SHA256]::Create()
+    try { return ([System.BitConverter]::ToString($algo.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($Text))) -replace '-', '') } finally { $algo.Dispose() }
+}
+
+function Get-TaskSettings {
+    # The settings of a task: the defaults, with what settings\tasks.json holds for it laid over them.  Categories is
+    # the list of ticked categories, or $null while nobody has saved one (the data file's own ticks stand then).
+    param([string]$TaskId = 'EventsToSyslog')
+    $out = [ordered]@{}
+    foreach ($k in $script:TaskSettingsDefaults.Keys) { $out[$k] = $script:TaskSettingsDefaults[$k] }
+    $doc = $null
+    try { $doc = Read-TeamFile -Kind 'Tasks' } catch { }
+    $saved = $null
+    if ($doc -and $doc.PSObject.Properties['Tasks'] -and $doc.Tasks -and $doc.Tasks.PSObject.Properties[$TaskId]) { $saved = $doc.Tasks.$TaskId }
+    if (-not $saved) { return $out }
+    foreach ($p in $saved.PSObject.Properties) {
+        if (-not $out.Contains($p.Name) -or $null -eq $p.Value) { continue }
+        $was = $script:TaskSettingsDefaults[$p.Name]
+        if ($p.Name -eq 'Categories') { $out['Categories'] = @($p.Value | ForEach-Object { [string]$_ }) }
+        elseif ($was -is [bool]) { $out[$p.Name] = ($p.Value -eq $true) }
+        elseif ($was -is [int]) { $n = 0; if ([int]::TryParse([string]$p.Value, [ref]$n)) { $out[$p.Name] = $n } }
+        else { $out[$p.Name] = ([string]$p.Value).Trim() }
+    }
+    return $out
+}
+
+function Save-TaskSettings {
+    # Writes the settings of one task into settings\tasks.json; what the file holds for other tasks stays.
+    param([string]$TaskId = 'EventsToSyslog', [Parameter(Mandatory = $true)]$Settings)
+    $doc = $null
+    try { $doc = Read-TeamFile -Kind 'Tasks' } catch { }
+    $all = [ordered]@{}
+    if ($doc -and $doc.PSObject.Properties['Tasks'] -and $doc.Tasks) { foreach ($p in $doc.Tasks.PSObject.Properties) { $all[$p.Name] = $p.Value } }
+    $mine = [ordered]@{}
+    foreach ($k in $script:TaskSettingsDefaults.Keys) { $mine[$k] = $Settings[$k] }
+    if ($null -ne $mine['Categories']) { $mine['Categories'] = @($mine['Categories'] | ForEach-Object { [string]$_ }) }
+    $all[$TaskId] = $mine
+    Save-TeamFile -Kind 'Tasks' -Document ([ordered]@{ Version = 1; Saved = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'); SavedBy = (Get-OperatorIdentity); Tasks = $all })
+}
+
+function Get-TaskSettingsProblem {
+    # '' when the settings can be saved, else what is wrong with them - in the words of the Settings window.
+    param($Settings)
+    $server = [string]$Settings.Server
+    if ($server -match '[\s/\\:]' ) { return 'Syslog server: a name or an address, nothing else (the port has its own box).' }
+    if ([int]$Settings.Port -lt 1 -or [int]$Settings.Port -gt 65535) { return 'Port: 1 to 65535.' }
+    if ([int]$Settings.UdpPort -lt 1 -or [int]$Settings.UdpPort -gt 65535) { return 'UDP port: 1 to 65535.' }
+    if ([int]$Settings.UdpMaxBytes -lt 480 -or [int]$Settings.UdpMaxBytes -gt 8000) { return 'UDP message at most: 480 to 8000 bytes.' }
+    if ([string]$Settings.Protocol -notin 'tcp', 'udp', 'tls') { return 'Protocol: tcp, udp or tls.' }
+    $pin = ([string]$Settings.TlsPin -replace '[^0-9A-Fa-f]', '')
+    if ([string]$Settings.TlsPin -and $pin.Length -ne 64) { return 'Certificate SHA256: 64 hexadecimal digits, or empty.' }
+    if ([int]$Settings.MaxPerSecond -lt 1 -or [int]$Settings.MaxPerSecond -gt 5000) { return 'Events a second at most: 1 to 5000.' }
+    if ([int]$Settings.BackfillHours -lt 0 -or [int]$Settings.BackfillHours -gt 8760) { return 'Older events at the first start: 0 to 8760 hours.' }
+    if ([string]$Settings.Format -notin 'rfc5424', 'rfc3164') { return 'Header: rfc5424 or rfc3164.' }
+    if ([string]$Settings.Body -notin 'json', 'keyvalue', 'snare', 'xml', 'cef') { return 'The event as: json, keyvalue, snare, xml or cef.' }
+    return ''
+}
+
+function Get-TaskTargetText {
+    # Where a task sends to, in a few words: "syslog01.corp.example:514 tcp, UDP when it does not answer".
+    param($Settings)
+    if (-not [string]$Settings.Server) { return 'not set' }
+    $text = '{0}:{1} {2}' -f $Settings.Server, $Settings.Port, $Settings.Protocol
+    if ($Settings.UdpFallback -and [string]$Settings.Protocol -ne 'udp') { $text += ', UDP when it does not answer' }
+    return $text
+}
+
+function Get-SyslogCategories {
+    # Every category of data\syslog-events.psd1, with Ticked: the settings' own list, or - none saved yet - On as
+    # the data file has it.  Queries: Log, Select, Suppress.  Logs: the event logs the category reads.
+    param($Settings = $null)
+    $data = Import-ToolData -Name 'syslog-events.psd1'
+    if (-not $data) { return @() }
+    $ticked = $null
+    if ($Settings -and $null -ne $Settings.Categories) { $ticked = @($Settings.Categories | ForEach-Object { [string]$_ }) }
+    $rows = @()
+    foreach ($c in @($data.Categories)) {
+        if (-not $c -or -not [string]$c.Id) { continue }
+        $queries = @(foreach ($q in @($c.Queries)) { if ($q -and [string]$q.Log -and [string]$q.Select) { [pscustomobject]@{ Log = [string]$q.Log; Select = [string]$q.Select; Suppress = [string]$q.Suppress } } })
+        $on = ($c.On -eq $true)
+        $isTicked = $on
+        if ($null -ne $ticked) { $isTicked = ($ticked -contains [string]$c.Id) }
+        $rows += [pscustomobject]@{ Id = [string]$c.Id; Name = [string]$c.Name; Source = [string]$c.Source; About = [string]$c.About; File = [string]$c.File; On = $on; Ticked = $isTicked
+            Queries = $queries; Logs = @($queries | ForEach-Object { $_.Log } | Select-Object -Unique) }
+    }
+    return $rows
+}
+
+function Get-SyslogReferences {
+    # Where ASD publishes the guidance and the subscription files its categories are taken from, and the controls of
+    # the ASD ISM whose text names a kind of event a category selects - all from data\syslog-events.psd1.
+    # A control's text is the catalogue's, so it is that of the ISM release the Security console works with; a
+    # control the catalogue does not hold, or one whose categories are all gone from the file, is left out.
+    $refs = [pscustomobject]@{ Guidance = ''; Repository = ''; Release = ''; Controls = @() }
+    $data = Import-ToolData -Name 'syslog-events.psd1'
+    if (-not $data) { return $refs }
+    $refs.Guidance = [string]$data.Guidance
+    $refs.Repository = [string]$data.Repository
+    $names = @{}
+    foreach ($c in @($data.Categories)) { if ($c -and [string]$c.Id) { $names[[string]$c.Id] = [string]$c.Name } }
+    $catalogue = Get-IsmCatalogue
+    $refs.Release = Get-IsmRelease
+    $rows = @()
+    foreach ($k in @($data.Controls)) {
+        if (-not $k) { continue }
+        $control = [string]$k.Ism
+        if (-not $control -or -not $catalogue.ContainsKey($control)) { continue }
+        $wanted = @($k.Categories | ForEach-Object { [string]$_ })
+        $which = 'every category'
+        if ($wanted -notcontains '*') { $which = (@($wanted | Where-Object { $names.ContainsKey($_) } | ForEach-Object { $names[$_] }) -join '; ') }
+        if (-not $which) { continue }
+        $rows += [pscustomobject]@{ Control = $control; Text = [string]$catalogue[$control].Text; Categories = $which; Note = [string]$k.Note }
+    }
+    $refs.Controls = $rows
+    return $refs
+}
+
+function ConvertTo-SyslogQueryList {
+    # Queries of one event log as the query the Event Log service takes: each a Query element of its own, so its
+    # Suppress leaves out events of its own Select only.  An event that several of them select is read once.
+    param([object[]]$Queries, [string]$Log)
+    $esc = { param([string]$Plain) $Plain.Replace('&', '&amp;').Replace('<', '&lt;').Replace('>', '&gt;').Replace('"', '&quot;') }
+    $path = & $esc $Log
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append('<QueryList>')
+    $n = 0
+    foreach ($q in @($Queries)) {
+        [void]$sb.Append(('<Query Id="{0}" Path="{1}"><Select Path="{1}">{2}</Select>' -f $n, $path, (& $esc ([string]$q.Select))))
+        if ([string]$q.Suppress) { [void]$sb.Append(('<Suppress Path="{0}">{1}</Suppress>' -f $path, (& $esc ([string]$q.Suppress)))) }
+        [void]$sb.Append('</Query>')
+        $n++
+    }
+    [void]$sb.Append('</QueryList>')
+    return $sb.ToString()
+}
+
+function Get-SyslogLogEntries {
+    # The categories as the "Logs" of the script's configuration: one entry for each event log, holding the queries of
+    # every category that reads it.  -PerCategory (the estimate): one entry for each category and log, labelled with
+    # the category, so each is counted on its own.
+    param([object[]]$Categories, [switch]$PerCategory)
+    $entries = @()
+    if ($PerCategory) {
+        foreach ($c in @($Categories)) {
+            foreach ($log in @($c.Logs)) { $entries += [ordered]@{ Name = [string]$log; Query = (ConvertTo-SyslogQueryList -Queries @($c.Queries | Where-Object { $_.Log -eq $log }) -Log $log); Label = [string]$c.Id } }
+        }
+        return $entries
+    }
+    $byLog = [ordered]@{}
+    foreach ($c in @($Categories)) { foreach ($q in @($c.Queries)) { $key = [string]$q.Log; if (-not $byLog.Contains($key)) { $byLog[$key] = @() }; $byLog[$key] += $q } }
+    foreach ($log in @($byLog.Keys)) { $entries += [ordered]@{ Name = [string]$log; Query = (ConvertTo-SyslogQueryList -Queries @($byLog[$log]) -Log $log); Label = '' } }
+    return $entries
+}
+
+function Get-TaskConfigJson {
+    # The configuration the task's script gets on a server (config.json), as text: where to send and what - the ticked
+    # categories as queries.  The same settings always make the same text: its SHA256 says whether a server has them.
+    # -PerCategory: for the estimate.  -NoLogs: for the connection test, which reads no event log.
+    param($Settings, [switch]$PerCategory, [switch]$NoLogs)
+    $logs = @()
+    if (-not $NoLogs) { $logs = @(Get-SyslogLogEntries -Categories @(Get-SyslogCategories -Settings $Settings | Where-Object { $_.Ticked }) -PerCategory:$PerCategory) }
+    $config = [ordered]@{
+        Server = [string]$Settings.Server; Port = [int]$Settings.Port; Protocol = [string]$Settings.Protocol; UdpFallback = [bool]$Settings.UdpFallback; UdpPort = [int]$Settings.UdpPort
+        UdpMaxBytes = [int]$Settings.UdpMaxBytes; Format = [string]$Settings.Format; Body = [string]$Settings.Body; Description = [bool]$Settings.Description; MaxPerSecond = [int]$Settings.MaxPerSecond
+        BackfillHours = [int]$Settings.BackfillHours; TlsName = [string]$Settings.TlsName; TlsPin = [string]$Settings.TlsPin; Logs = $logs }
+    return (ConvertTo-Json -InputObject $config -Depth 5)
+}
+
+function Find-TaskRestartCommands {
+    # Why a script may not become a task: it is not valid PowerShell, or it holds something that restarts or shuts
+    # down a server - a command of that name, the same name anywhere else in the code (a path in quotes, an argument
+    # of another command), or one of the calls of Windows that do it.  The script is read with the PowerShell parser,
+    # never run, and its comments are not looked at.  Nothing found = an empty list.
+    param([string]$Text)
+    $found = @()
+    $tokens = $null; $faults = $null
+    $ast = [System.Management.Automation.Language.Parser]::ParseInput($Text, [ref]$tokens, [ref]$faults)
+    foreach ($fault in @($faults | Select-Object -First 3)) { $found += ('line {0}: not valid PowerShell - {1}' -f $fault.Extent.StartLineNumber, $fault.Message) }
+    $said = @{}
+    foreach ($cmd in @($ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.CommandAst] }, $true))) {
+        $name = [string]$cmd.GetCommandName()
+        if (-not $name) { continue }
+        $leaf = (($name -split '[\\/]')[-1]) -replace '(?i)\.exe$', ''
+        if ($script:TaskRestartCommands -contains $leaf) { $said[$cmd.Extent.StartLineNumber] = $true; $found += ('line {0}: {1} restarts or shuts down the server' -f $cmd.Extent.StartLineNumber, $name) }
+    }
+    $words = '(?i)(?<![\w-])(Restart-Computer|Stop-Computer|(ps)?shutdown(\.exe)?|Win32Shutdown|InitiateSystemShutdown(Ex)?|ExitWindowsEx)(?![\w-])'
+    $before = $null
+    foreach ($tok in @($tokens)) {
+        $kind = [string]$tok.Kind
+        if ($kind -eq 'Comment') { continue }
+        $at = $tok.Extent.StartLineNumber
+        if (-not $said.ContainsKey($at)) {
+            $m = [regex]::Match([string]$tok.Text, $words)
+            if ($m.Success) { $said[$at] = $true; $found += ('line {0}: "{1}" restarts or shuts down the server' -f $at, $m.Value) }
+            elseif ($before -eq 'Dot' -and [string]$tok.Text -eq 'Reboot') { $said[$at] = $true; $found += ('line {0}: a call of Reboot restarts the server' -f $at) }
+        }
+        $before = $kind
+    }
+    return $found
+}
+
+function Get-TaskScript {
+    # A task's script as it is in the toolkit's tasks\ folder: Path, Found, Text, Sha256 (of the text as a server gets
+    # it), Version (the script's own "...Version = 'n'" line), Signature (in words) and Problems - why it may not be
+    # deployed: not there, not valid, a restart in it, or changed after it was signed.  Read again when the file
+    # changes.
+    param($Task)
+    $path = Join-Path (Join-Path $script:RootFolder 'tasks') ([string]$Task.Script)
+    $out = [pscustomobject]@{ Path = $path; Found = $false; Text = ''; Sha256 = ''; Version = ''; Signature = ''; Problems = @() }
+    if (-not (Test-Path -LiteralPath $path)) { $out.Problems = @("the script is not in the toolkit's tasks folder: $path"); return $out }
+    $item = Get-Item -LiteralPath $path
+    $stamp = '{0}|{1}' -f $item.LastWriteTimeUtc.Ticks, $item.Length
+    $hit = $script:TaskScriptCache[$path]
+    if ($hit -and $hit.Stamp -eq $stamp) { return $hit.Value }
+    $out.Found = $true
+    $out.Text = [System.IO.File]::ReadAllText($path)
+    $out.Sha256 = Get-TextSha256 -Text $out.Text
+    $m = [regex]::Match($out.Text, '(?m)^\$\w*Version\s*=\s*''([0-9][0-9A-Za-z.\-]*)''')
+    if ($m.Success) { $out.Version = $m.Groups[1].Value }
+    $problems = @(Find-TaskRestartCommands -Text $out.Text)
+    $words = 'not signed'
+    try {
+        $sig = Get-AuthenticodeSignature -LiteralPath $path -ErrorAction Stop
+        switch ([string]$sig.Status) {
+            'NotSigned'    { $words = 'not signed' }
+            'Valid'        { $words = 'signed, valid' }
+            'HashMismatch' { $words = 'CHANGED after it was signed'; $problems += 'the script was changed after it was signed: its signature does not fit it any more' }
+            default        { $words = 'signed, ' + [string]$sig.Status }
+        }
+    } catch { $words = 'signature not read' }
+    $out.Signature = $words; $out.Problems = $problems
+    $script:TaskScriptCache[$path] = @{ Stamp = $stamp; Value = $out }
+    return $out
+}
+
+# ---------------------------------------------------------------------
+#  RUNS ON THE SERVER, read-only: the toolkit's tasks as they are there.
+#  Lines, not objects (remoting flattens):
+#    Tasks : one line for each task asked about (TaskLineColumns) - the
+#            scheduled task, the SHA256 of the script, of config.json and
+#            of what the task starts, and what deployed.txt says was put
+#            there
+#    State : 'task|name|value' - the script's own state.json (what it
+#            sends by, since when, how much) and, as Config.<name>, where
+#            config.json sends to
+#    Logs  : one line for each event log the script reads (TaskLogColumns)
+#    Notes : 'task|line' - the last warnings of the script's own log
+# ---------------------------------------------------------------------
+$script:RemoteTaskCheckScript = {
+    param([string]$Staging, [string]$TaskFolder, [string[]]$TaskIds)
+    $elevated = $false
+    try { $elevated = ([System.Security.Principal.WindowsPrincipal][System.Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator) } catch { }
+    $taskLines = @(); $stateLines = @(); $logLines = @(); $noteLines = @(); $problems = @()
+    $clean = { param($Value) (([string]$Value) -replace '[\r\n|]+', ' ').Trim() }
+    $textSha = {
+        param([string]$Plain)
+        $algo = [System.Security.Cryptography.SHA256]::Create()
+        try { ([System.BitConverter]::ToString($algo.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($Plain))) -replace '-', '') } finally { $algo.Dispose() }
+    }
+    foreach ($taskId in @($TaskIds)) {
+        $folder = $Staging.TrimEnd('\') + '\tasks\' + $taskId
+        $found = $null
+        try { $found = @(Get-ScheduledTask -TaskPath $TaskFolder -ErrorAction Stop | Where-Object { $_.TaskName -eq $taskId })[0] } catch { }
+        $taskState = ''; $lastRun = ''; $lastResult = ''; $runAs = ''; $actionSha = ''
+        if ($found) {
+            $taskState = [string]$found.State
+            try {
+                $info = Get-ScheduledTaskInfo -InputObject $found -ErrorAction Stop
+                if ($info.LastRunTime -and ([datetime]$info.LastRunTime).Year -gt 2000) { $lastRun = ([datetime]$info.LastRunTime).ToString('yyyy-MM-dd HH:mm:ss') }
+                $lastResult = [string]$info.LastTaskResult
+            } catch { }
+            $runAs = [string]$found.Principal.UserId
+            $first = @($found.Actions)[0]
+            if ($first) { $actionSha = & $textSha ([string]$first.Execute + ' ' + [string]$first.Arguments) }
+        }
+        $hasFolder = $false; $scriptSha = ''; $configSha = ''; $deployed = @{}; $age = ''
+        # a folder that holds nothing, or a log and no more, is no deployment: the files of the task are not there
+        try { $hasFolder = (Test-Path -LiteralPath $folder -PathType Container) -and (@(Get-ChildItem -LiteralPath $folder -File -Force -ErrorAction Stop | Where-Object { $_.Extension -ne '.log' }).Count -gt 0) } catch { }
+        if ($hasFolder) {
+            try {
+                $record = Join-Path $folder 'deployed.txt'
+                if (Test-Path -LiteralPath $record) {
+                    foreach ($line in @(Get-Content -LiteralPath $record -ErrorAction Stop)) { $at = $line.IndexOf('='); if ($at -gt 0) { $deployed[$line.Substring(0, $at)] = $line.Substring($at + 1) } }
+                }
+                $scriptName = [string]$deployed['Script']
+                if (-not $scriptName) { $any = @(Get-ChildItem -LiteralPath $folder -Filter '*.ps1' -File -ErrorAction SilentlyContinue)[0]; if ($any) { $scriptName = $any.Name } }
+                if ($scriptName -and (Test-Path -LiteralPath (Join-Path $folder $scriptName))) { $scriptSha = (Get-FileHash -LiteralPath (Join-Path $folder $scriptName) -Algorithm SHA256 -ErrorAction Stop).Hash }
+                $configPath = Join-Path $folder 'config.json'
+                if (Test-Path -LiteralPath $configPath) {
+                    $configSha = (Get-FileHash -LiteralPath $configPath -Algorithm SHA256 -ErrorAction Stop).Hash
+                    $conf = ConvertFrom-Json -InputObject ([System.IO.File]::ReadAllText($configPath))
+                    foreach ($key in 'Server', 'Port', 'Protocol', 'UdpFallback', 'UdpPort', 'Format', 'Body') { $stateLines += ('{0}|Config.{1}|{2}' -f $taskId, $key, (& $clean $conf.$key)) }
+                    $stateLines += ('{0}|Config.Logs|{1}' -f $taskId, @($conf.Logs).Count)
+                }
+                $statePath = Join-Path $folder 'state.json'
+                if (Test-Path -LiteralPath $statePath) {
+                    $age = [string][int]((Get-Date) - (Get-Item -LiteralPath $statePath).LastWriteTime).TotalSeconds
+                    $told = $null
+                    # the script replaces the file as it writes it: a read that meets that moment is tried once more
+                    for ($try = 0; $try -lt 2 -and -not $told; $try++) { try { $told = ConvertFrom-Json -InputObject ([System.IO.File]::ReadAllText($statePath)) } catch { Start-Sleep -Milliseconds 300 } }
+                    if ($told) {
+                        foreach ($key in 'Version', 'Started', 'Updated', 'Server', 'Protocol', 'Transport', 'Since', 'LastSentAt', 'Sent', 'Skipped', 'Truncated', 'Heartbeats', 'LastError', 'LastErrorAt') { $stateLines += ('{0}|{1}|{2}' -f $taskId, $key, (& $clean $told.$key)) }
+                        foreach ($l in @($told.Logs)) { if ($l) { $logLines += ((@($taskId, $l.Name, $l.State, $l.LastId, $l.Sent, $l.Skipped, $l.GapRecords, $l.GapAt, $l.LastEventAt, $l.Behind, $l.Note) | ForEach-Object { & $clean $_ }) -join '|') } }
+                    } else { $problems += ('{0}: state.json could not be read' -f $taskId) }
+                }
+                $logPath = Join-Path $folder 'sender.log'
+                if (Test-Path -LiteralPath $logPath) {
+                    foreach ($line in @(Get-Content -LiteralPath $logPath -Tail 200 -ErrorAction SilentlyContinue | Where-Object { $_ -match '\[(WARN|ERROR)\]' } | Select-Object -Last 5)) { $noteLines += ('{0}|{1}' -f $taskId, (& $clean $line)) }
+                }
+            } catch { $problems += ('{0}: {1}' -f $taskId, $_.Exception.Message) }
+        }
+        $taskLines += ((@($taskId, [int][bool]$found, $taskState, $lastRun, $lastResult, $runAs, [int]$hasFolder, $scriptSha, $configSha, $actionSha, $deployed['Version'], $deployed['DeployedAt'], $deployed['DeployedBy'],
+                    $deployed['ScriptSha256'], $deployed['ConfigSha256'], $deployed['ActionSha256'], $age) | ForEach-Object { & $clean $_ }) -join '|')
+    }
+    return [pscustomobject]@{ Computer = $env:COMPUTERNAME; Elevated = $elevated; Now = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss'); Tasks = $taskLines; State = $stateLines; Logs = $logLines; Notes = $noteLines; Errors = $problems }
+}
+
+# ---------------------------------------------------------------------
+#  RUNS ON THE SERVER - a CHANGE: puts a task there and starts it.
+#  The staging folder is made ready first (RemoteStagingScript, handed in
+#  as text: administrators and SYSTEM only).  The task of an earlier
+#  deployment is stopped, so its copy of the script ends; the script and
+#  config.json are written and read back; the task is registered as
+#  SYSTEM, at every start of the server and again every five minutes (a
+#  copy already running is left alone, one that ended is started again);
+#  deployed.txt records what was put there.  state.json stays: the script
+#  goes on where the earlier one stopped.  Recorded as Application event
+#  950 and in change-log.txt.
+# ---------------------------------------------------------------------
+$script:RemoteTaskDeployScript = {
+    param([string]$Staging, [string]$StagingScript, [string]$TaskFolder, [string]$TaskId, [string]$TaskTitle, [string]$ScriptName, [string]$ScriptText, [string]$ConfigJson, [string]$Version,
+          [string]$Operator, [string]$ChangeText, [int]$WaitSeconds = 25)
+    $ErrorActionPreference = 'Stop'
+    $steps = @(); $ok = $false; $message = ''
+    $root = $Staging.TrimEnd('\')
+    $folder = $root + '\tasks\' + $TaskId
+    $textSha = {
+        param([string]$Plain)
+        $algo = [System.Security.Cryptography.SHA256]::Create()
+        try { ([System.BitConverter]::ToString($algo.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($Plain))) -replace '-', '') } finally { $algo.Dispose() }
+    }
+    $note = {
+        param([string]$Step, [string]$Level)
+        $line = '{0} | scheduled task | {1} ({2}) deployed | change {3} | by {4} | {5}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $TaskTitle, $Version, $ChangeText, $Operator, ($Step -replace '[\r\n|]+', ' ')
+        try { Add-Content -LiteralPath ($root + '\change-log.txt') -Value $line -Encoding UTF8 -ErrorAction Stop } catch { }
+        try {
+            if (-not [System.Diagnostics.EventLog]::SourceExists('OfflinePatcher')) { New-EventLog -LogName Application -Source 'OfflinePatcher' -ErrorAction Stop }
+            Write-EventLog -LogName Application -Source 'OfflinePatcher' -EventId 950 -EntryType $Level -Message ('WinRM Toolkit scheduled task on {0}: {1}' -f $env:COMPUTERNAME, $line) -ErrorAction Stop
+        } catch { }
+    }
+    try {
+        if ($folder.Contains("'")) { throw "the folder $folder has a quote in its name" }
+        $steps += [string](& ([scriptblock]::Create($StagingScript)) $Staging)
+        $earlier = @(Get-ScheduledTask -TaskPath $TaskFolder -ErrorAction SilentlyContinue | Where-Object { $_.TaskName -eq $TaskId })[0]
+        if ($earlier) {
+            try { Stop-ScheduledTask -TaskPath $TaskFolder -TaskName $TaskId -ErrorAction Stop } catch { }
+            for ($i = 0; $i -lt 40; $i++) {
+                $now = @(Get-ScheduledTask -TaskPath $TaskFolder -ErrorAction SilentlyContinue | Where-Object { $_.TaskName -eq $TaskId })[0]
+                if (-not $now -or [string]$now.State -ne 'Running') { break }
+                Start-Sleep -Milliseconds 500
+            }
+            $steps += 'the task of the earlier deployment was stopped'
+        }
+        if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder -Force | Out-Null }
+        $utf8 = New-Object System.Text.UTF8Encoding($false)
+        $scriptPath = $folder + '\' + $ScriptName
+        $configPath = $folder + '\config.json'
+        [System.IO.File]::WriteAllText($scriptPath, $ScriptText, $utf8)
+        [System.IO.File]::WriteAllText($configPath, $ConfigJson, $utf8)
+        $scriptSha = (Get-FileHash -LiteralPath $scriptPath -Algorithm SHA256).Hash
+        $configSha = (Get-FileHash -LiteralPath $configPath -Algorithm SHA256).Hash
+        if ($scriptSha -ne (& $textSha $ScriptText) -or $configSha -ne (& $textSha $ConfigJson)) { throw 'the files read back from the server are not what was sent' }
+        $steps += ('{0} and config.json written and read back' -f $ScriptName)
+        $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+        $command = '& ([scriptblock]::Create([System.IO.File]::ReadAllText(''' + $scriptPath + '''))) -ConfigPath ''' + $configPath + ''''
+        $arguments = '-NoProfile -NonInteractive -Command "' + $command + '"'
+        $taskAction = New-ScheduledTaskAction -Execute $ps -Argument $arguments
+        $principal = New-ScheduledTaskPrincipal -UserId 'NT AUTHORITY\SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+        # no time limit: the script runs until the server stops.  Restart on failure is the task's, not the server's.
+        $taskSettings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit ([timespan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
+        $description = ('{0} ({1}) - put here by the WinRM Toolkit, {2}, change {3}' -f $TaskTitle, $Version, $Operator, $ChangeText)
+        if ($description.Length -gt 900) { $description = $description.Substring(0, 900) }
+        $atStart = New-ScheduledTaskTrigger -AtStartup
+        $registered = $false
+        # "again every five minutes, for good" is written without a duration from Windows Server 2016 on, and with the
+        # longest duration there is before it
+        foreach ($form in 'none', 'longest') {
+            if ($registered) { break }
+            try {
+                if ($form -eq 'none') { $again = New-ScheduledTaskTrigger -Once -At (Get-Date).Date -RepetitionInterval (New-TimeSpan -Minutes 5) }
+                else { $again = New-ScheduledTaskTrigger -Once -At (Get-Date).Date -RepetitionInterval (New-TimeSpan -Minutes 5) -RepetitionDuration ([timespan]::MaxValue) }
+                Register-ScheduledTask -TaskName $TaskId -TaskPath $TaskFolder -Action $taskAction -Principal $principal -Trigger @($atStart, $again) -Settings $taskSettings -Description $description -Force | Out-Null
+                $registered = $true
+            } catch { if ($form -eq 'longest') { throw } }
+        }
+        $steps += ('task {0}{1} registered as SYSTEM' -f $TaskFolder, $TaskId)
+        $record = @("Task=$TaskId", "Script=$ScriptName", "Version=$Version", "ScriptSha256=$scriptSha", "ConfigSha256=$configSha", ('ActionSha256=' + (& $textSha ($ps + ' ' + $arguments))),
+            ('DeployedAt=' + (Get-Date -Format 'yyyy-MM-dd HH:mm:ss')), "DeployedBy=$Operator", "Change=$ChangeText")
+        Set-Content -LiteralPath ($folder + '\deployed.txt') -Value $record -Encoding UTF8
+        $startedAt = Get-Date
+        Start-ScheduledTask -TaskPath $TaskFolder -TaskName $TaskId
+        # the script writes state.json at the end of its first pass: that is the sign that it runs
+        $statePath = $folder + '\state.json'
+        $alive = $false
+        for ($i = 0; $i -lt ($WaitSeconds * 2) -and -not $alive; $i++) {
+            Start-Sleep -Milliseconds 500
+            if ((Test-Path -LiteralPath $statePath) -and (Get-Item -LiteralPath $statePath).LastWriteTime -ge $startedAt.AddSeconds(-1)) { $alive = $true }
+        }
+        if (-not $alive) {
+            $now = @(Get-ScheduledTask -TaskPath $TaskFolder -ErrorAction SilentlyContinue | Where-Object { $_.TaskName -eq $TaskId })[0]
+            $last = ''
+            try { $last = [string](Get-ScheduledTaskInfo -InputObject $now -ErrorAction Stop).LastTaskResult } catch { }
+            $tail = ''
+            try { $tail = [string](@(Get-Content -LiteralPath ($folder + '\sender.log') -Tail 1 -ErrorAction Stop)[0]) } catch { }
+            throw ('the task was started, and its script wrote no state within {3} s (task {0}, last result {1}){2}' -f [string]$now.State, $last, $(if ($tail) { ' - its log ends: ' + $tail } else { '' }), $WaitSeconds)
+        }
+        $transport = ''
+        try { $transport = [string](ConvertFrom-Json -InputObject ([System.IO.File]::ReadAllText($statePath))).Transport } catch { }
+        $message = 'deployed and running'
+        if ($transport) { $message += '; ' + $(if ($transport -eq 'not connected') { 'not connected to the syslog server yet' } else { 'sending by ' + $transport }) }
+        $ok = $true
+    } catch {
+        $message = 'not deployed: ' + $_.Exception.Message
+    }
+    & $note $message $(if ($ok) { 'Information' } else { 'Warning' })
+    return [pscustomobject]@{ Computer = $env:COMPUTERNAME; Kind = 'deploy'; TaskId = $TaskId; Success = $ok; Message = $message; Steps = $steps }
+}
+
+# ---------------------------------------------------------------------
+#  RUNS ON THE SERVER - a CHANGE: start, stop or remove a task.
+#    start   the task is enabled and started
+#    stop    the task is stopped and disabled (left enabled, it would be
+#            started again within five minutes); its files and its place
+#            in the event logs stay
+#    remove  the task is stopped and unregistered, its folder under the
+#            staging folder goes, and the task folder when it is empty
+#  Recorded as Application event 950 and in change-log.txt.
+# ---------------------------------------------------------------------
+$script:RemoteTaskControlScript = {
+    param([string]$Staging, [string]$TaskFolder, [string]$TaskId, [string]$TaskTitle, [string]$Mode, [string]$Operator, [string]$ChangeText)
+    $ErrorActionPreference = 'Stop'
+    $root = $Staging.TrimEnd('\')
+    $folder = $root + '\tasks\' + $TaskId
+    $ok = $false; $message = ''
+    $find = { @(Get-ScheduledTask -TaskPath $TaskFolder -ErrorAction SilentlyContinue | Where-Object { $_.TaskName -eq $TaskId })[0] }
+    $stop = {
+        try { Stop-ScheduledTask -TaskPath $TaskFolder -TaskName $TaskId -ErrorAction Stop } catch { }
+        for ($i = 0; $i -lt 40; $i++) { $now = & $find; if (-not $now -or [string]$now.State -ne 'Running') { break }; Start-Sleep -Milliseconds 500 }
+    }
+    try {
+        $found = & $find
+        switch ($Mode) {
+            'start' {
+                if (-not $found) { throw 'the task is not on this server' }
+                if ([string]$found.State -eq 'Disabled') { Enable-ScheduledTask -TaskPath $TaskFolder -TaskName $TaskId | Out-Null }
+                Start-ScheduledTask -TaskPath $TaskFolder -TaskName $TaskId
+                Start-Sleep -Seconds 2
+                $now = & $find
+                $message = 'enabled and started (the task is ' + [string]$now.State + ')'
+                $ok = ([string]$now.State -eq 'Running')
+                if (-not $ok) { $message = 'started, and the task is ' + [string]$now.State + ' two seconds later' }
+            }
+            'stop' {
+                if (-not $found) { throw 'the task is not on this server' }
+                & $stop
+                Disable-ScheduledTask -TaskPath $TaskFolder -TaskName $TaskId | Out-Null
+                $now = & $find
+                $ok = ([string]$now.State -eq 'Disabled')
+                $message = 'stopped and disabled (the task is ' + [string]$now.State + ')'
+            }
+            'remove' {
+                $did = @()
+                if ($found) { & $stop; Unregister-ScheduledTask -TaskPath $TaskFolder -TaskName $TaskId -Confirm:$false; $did += 'the task unregistered' }
+                if (Test-Path -LiteralPath $folder) { Remove-Item -LiteralPath $folder -Recurse -Force; $did += 'its folder removed' }
+                $parent = $root + '\tasks'
+                if ((Test-Path -LiteralPath $parent) -and @(Get-ChildItem -LiteralPath $parent -Force).Count -eq 0) { Remove-Item -LiteralPath $parent -Force }
+                try {
+                    $service = New-Object -ComObject Schedule.Service
+                    $service.Connect()
+                    $own = $service.GetFolder($TaskFolder.TrimEnd('\'))
+                    if ($own.GetTasks(1).Count -eq 0 -and $own.GetFolders(0).Count -eq 0) { $service.GetFolder('\').DeleteFolder($TaskFolder.Trim('\'), 0) }
+                } catch { }
+                $ok = (-not (& $find) -and -not (Test-Path -LiteralPath $folder))
+                $message = $(if ($did.Count -gt 0) { $did -join ', ' } else { 'nothing of the task was on this server' })
+            }
+            default { throw "unknown mode '$Mode'" }
+        }
+    } catch { $ok = $false; $message = ('not done ({0}): {1}' -f $Mode, $_.Exception.Message) }
+    $line = '{0} | scheduled task | {1}: {2} | change {3} | by {4} | {5}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $TaskTitle, $Mode, $ChangeText, $Operator, ($message -replace '[\r\n|]+', ' ')
+    if (Test-Path -LiteralPath $root) { try { Add-Content -LiteralPath ($root + '\change-log.txt') -Value $line -Encoding UTF8 -ErrorAction Stop } catch { } }
+    try {
+        if (-not [System.Diagnostics.EventLog]::SourceExists('OfflinePatcher')) { New-EventLog -LogName Application -Source 'OfflinePatcher' -ErrorAction Stop }
+        Write-EventLog -LogName Application -Source 'OfflinePatcher' -EventId 950 -EntryType $(if ($ok) { 'Information' } else { 'Warning' }) -Message ('WinRM Toolkit scheduled task on {0}: {1}' -f $env:COMPUTERNAME, $line) -ErrorAction Stop
+    } catch { }
+    return [pscustomobject]@{ Computer = $env:COMPUTERNAME; Kind = $Mode; TaskId = $TaskId; Success = $ok; Message = $message; Steps = @() }
+}
+
+# ---------------------------------------------------------------------
+#  RUNS ON THE SERVER, read-only: the task's script itself, from its text,
+#  in a mode that writes nothing - Estimate (what each ticked category
+#  would have sent in the last hours) or TestConnection (one connection to
+#  the syslog server, nothing sent).  Nothing is put on the server.
+# ---------------------------------------------------------------------
+$script:RemoteTaskProbeScript = {
+    param([string]$ScriptText, [string]$ConfigJson, [string]$Mode, [int]$Hours, [int]$BudgetSeconds)
+    $clock = [System.Diagnostics.Stopwatch]::StartNew()
+    $lines = @(); $failed = ''
+    try { $lines = @(& ([scriptblock]::Create($ScriptText)) -ConfigJson $ConfigJson -Mode $Mode -Hours $Hours -BudgetSeconds $BudgetSeconds | ForEach-Object { [string]$_ }) }
+    catch { $failed = [string]$_.Exception.Message }
+    return [pscustomobject]@{ Computer = $env:COMPUTERNAME; Mode = $Mode; Lines = $lines; Failed = $failed; Hours = $Hours; Seconds = [math]::Round($clock.Elapsed.TotalSeconds, 1) }
+}
+
+# ---------------------------------------------------------------------
+#  WHAT A SERVER'S ANSWER MEANS
+# ---------------------------------------------------------------------
+function Get-TaskResultFacts {
+    # One server's answer to the check, for one task: Line (the task line as an object, or $null), Values (the state
+    # by name), Logs and Notes.
+    param($Result, [string]$TaskId)
+    $facts = [pscustomobject]@{ Line = $null; Values = @{}; Logs = @(); Notes = @() }
+    if (-not $Result -or -not $Result.Reachable) { return $facts }
+    $facts.Line = @(ConvertFrom-PipeLines -Lines @($Result.Tasks) -Columns $script:TaskLineColumns | Where-Object { $_.Id -eq $TaskId })[0]
+    foreach ($line in @($Result.State)) { $f = ([string]$line).Split('|', 3); if ($f.Count -eq 3 -and $f[0] -eq $TaskId) { $facts.Values[$f[1]] = $f[2] } }
+    $facts.Logs = @(ConvertFrom-PipeLines -Lines @($Result.Logs) -Columns $script:TaskLogColumns | Where-Object { $_.Id -eq $TaskId })
+    $facts.Notes = @(foreach ($line in @($Result.Notes)) { $f = ([string]$line).Split('|', 2); if ($f.Count -eq 2 -and $f[0] -eq $TaskId) { $f[1] } })
+    return $facts
+}
+
+function Get-TaskServerVerdict {
+    # Where a task stands on one server, from the server's answer to the check: State (a word), Kind ('ok' in place,
+    # 'act' something to act on, 'bad' failing, 'none' not deployed, 'silent' no answer, '' not checked), Detail and
+    # Facts.  -ScriptSha and -ConfigSha: what a deployment from this toolkit would put there now.
+    # A server whose latest check failed is 'No answer', whatever an earlier check said (Facts keeps what it said).
+    # Then 'Not read' for an answer given without administrator rights or one that does not name the task, and 'Not
+    # deployed' where neither the task nor its folder is there.  After that the first of these that is true decides:
+    # the files or the task are not what was deployed; stopped; not running; the script writes no state; no
+    # connection; UDP in place of the connection; an older script; older settings; an event log that could not be
+    # read.
+    param($Result, [string]$TaskId, [string]$ScriptSha = '', [string]$ConfigSha = '')
+    $v = [pscustomobject]@{ State = 'Not checked'; Kind = ''; Detail = ''; Facts = $null }
+    if (-not $Result) { return $v }
+    if (-not $Result.Reachable) { $v.State = 'No answer'; $v.Kind = 'silent'; $v.Detail = [string]$Result.Error; return $v }
+    $facts = Get-TaskResultFacts -Result $Result -TaskId $TaskId
+    $v.Facts = $facts
+    $line = $facts.Line
+    $failed = Get-ResultFailure $Result
+    if ($failed) { $v.State = 'No answer'; $v.Kind = 'silent'; $v.Detail = ('the latest check failed: {0} (the server last answered {1})' -f $failed, (Format-LastChecked $Result.Checked)); return $v }
+    # a task of SYSTEM shows only to the full rights of an administrator: an answer given without them says nothing
+    if ($Result.PSObject.Properties['Elevated'] -and $Result.Elevated -eq $false) {
+        $v.State = 'Not read'; $v.Kind = 'act'
+        $v.Detail = $(if (Test-ThisComputer -Name ([string]$Result.Computer)) { Get-UnelevatedNote -Result $Result } else { 'the account that asked is not an administrator on this server: its tasks could not be read' })
+        return $v
+    }
+    if (-not $line) { $v.State = 'Not read'; $v.Kind = 'act'; $v.Detail = 'the answer of the server does not name the task: check again'; return $v }
+    $present = ($line.Present -eq '1'); $hasFolder = ($line.HasFolder -eq '1')
+    if (-not $present -and -not $hasFolder) { $v.State = 'Not deployed'; $v.Kind = 'none'; return $v }
+    $changed = @()
+    if ($present -and -not $hasFolder) { $changed += 'the task is there, its files are not' }
+    elseif (-not $present) { $changed += 'the files of the task are there, the task itself is not' }
+    elseif (-not $line.DeployedScriptSha) { $changed += 'no record of a deployment beside the files' }
+    else {
+        if ($line.ScriptSha -ne $line.DeployedScriptSha) { $changed += 'the script is not the one that was deployed' }
+        if ($line.ConfigSha -ne $line.DeployedConfigSha) { $changed += 'config.json is not the one that was deployed' }
+        if ($line.ActionSha -ne $line.DeployedActionSha) { $changed += 'the task does not start what was deployed' }
+    }
+    if ($present -and $line.RunAs -and $line.RunAs -notmatch '(?i)^(NT AUTHORITY\\)?SYSTEM$|^S-1-5-18$') { $changed += ('the task runs as {0}' -f $line.RunAs) }
+    if ($changed.Count -gt 0) { $v.State = 'Changed on the server'; $v.Kind = 'bad'; $v.Detail = ($changed -join '; '); return $v }
+    if ($line.TaskState -eq 'Disabled') { $v.State = 'Stopped'; $v.Kind = 'act'; $v.Detail = 'the task is disabled: Start enables and starts it'; return $v }
+    if ($line.TaskState -ne 'Running') {
+        $v.State = 'Not running'; $v.Kind = 'act'
+        $v.Detail = ('the task is {0}{1}; Windows starts it again within five minutes' -f $line.TaskState, $(if ($line.LastResult -and $line.LastResult -ne '0') { ', its last run ended with ' + $line.LastResult } else { '' }))
+        return $v
+    }
+    $age = -1
+    if (-not [int]::TryParse([string]$line.StateAgeSec, [ref]$age)) { $age = -1 }
+    $transport = [string]$facts.Values['Transport']
+    if ($age -lt 0) { $v.State = 'Not sending'; $v.Kind = 'bad'; $v.Detail = 'the task runs, and its script has written no state'; return $v }
+    if ($age -gt 180) { $v.State = 'Not sending'; $v.Kind = 'bad'; $v.Detail = ('the task runs, and its script last wrote its state {0} minute(s) before the check' -f [int]($age / 60)); return $v }
+    $where = '{0} by {1}' -f [string]$facts.Values['Server'], [string]$facts.Values['Protocol']
+    if (-not $transport -or $transport -eq 'not connected') {
+        $v.State = 'Not connected'; $v.Kind = 'bad'
+        $v.Detail = ('no connection to {0}{1}; the events wait in the event logs' -f $where, $(if ($facts.Values['LastError']) { ': ' + $facts.Values['LastError'] } else { '' }))
+        return $v
+    }
+    if ($transport -like 'udp (fallback)*') {
+        $v.State = 'UDP fallback'; $v.Kind = 'act'
+        $v.Detail = ('no connection to {0}{1}; sent by UDP meanwhile' -f $where, $(if ($facts.Values['LastError']) { ': ' + $facts.Values['LastError'] } else { '' }))
+        return $v
+    }
+    if ($ScriptSha -and $line.ScriptSha -ne $ScriptSha) { $v.State = 'Outdated'; $v.Kind = 'act'; $v.Detail = ('the server has version {0} of the script, not the one in this toolkit: Deploy and start puts it there' -f $line.Version); return $v }
+    if ($ConfigSha -and $line.ConfigSha -ne $ConfigSha) { $v.State = 'Settings differ'; $v.Kind = 'act'; $v.Detail = 'the server has the settings of an earlier deployment: Deploy and start puts the present ones there'; return $v }
+    $unread = @($facts.Logs | Where-Object { [string]$_.State -like 'not read:*' })
+    if ($unread.Count -gt 0) { $v.State = 'Log not read'; $v.Kind = 'act'; $v.Detail = ('{0}: {1}' -f $unread[0].Log, $unread[0].State); return $v }
+    $v.State = 'In place'; $v.Kind = 'ok'
+    $v.Detail = ('sends to {0}; {1} event(s) since {2}{3}' -f $where, $facts.Values['Sent'], $facts.Values['Started'], $(if ($facts.Values['LastSentAt']) { ', the last at ' + $facts.Values['LastSentAt'] } else { '' }))
+    return $v
+}
+
+function Get-TaskDeployShas {
+    # What a deployment from this toolkit would put on a server now, as the two SHA-256 a verdict compares with:
+    # Script (the task's script) and Config (config.json as the settings make it; '' while no syslog server is set).
+    param($Task)
+    $facts = Get-TaskScript -Task $Task
+    $conf = Get-TaskSettings -TaskId $Task.Id
+    $configSha = ''
+    if ([string]$conf.Server) { $configSha = Get-TextSha256 -Text (Get-TaskConfigJson -Settings $conf) }
+    return [pscustomobject]@{ Script = [string]$facts.Sha256; Config = $configSha }
+}
+
+function Get-TaskVerdicts {
+    # Server -> verdict, for every server of the group files, from the last check of each.  The script and the
+    # settings are read once for all of them.
+    param($Task)
+    $now = Get-TaskDeployShas -Task $Task
+    $map = @{}
+    foreach ($g in @($script:Groups)) {
+        if (-not $g) { continue }
+        foreach ($s in @($g.Servers)) {
+            if ($map.ContainsKey($s)) { continue }
+            $map[$s] = Get-TaskServerVerdict -Result (Get-CollectorResult -Name 'Tasks' -Server $s) -TaskId $Task.Id -ScriptSha $now.Script -ConfigSha $now.Config
+        }
+    }
+    return $map
+}
+
+function Get-TaskGroupRows {
+    # The group files, each with how many of its servers stand where: Group, Servers, 'In place', 'To act on',
+    # Failing, 'Not deployed', 'No answer', 'Not checked'.  No server is named.
+    param([hashtable]$Verdicts)
+    $rows = @()
+    foreach ($g in @($script:Groups)) {
+        if (-not $g) { continue }
+        $n = @{ ok = 0; act = 0; bad = 0; none = 0; silent = 0; '' = 0 }
+        $members = @($g.Servers)
+        foreach ($s in $members) { $v = $Verdicts[$s]; if ($v) { $n[[string]$v.Kind]++ } else { $n['']++ } }
+        $rows += [pscustomobject]@{ Group = [string]$g.Name; Servers = $members.Count; 'In place' = $n['ok']; 'To act on' = $n['act']; Failing = $n['bad']; 'Not deployed' = $n['none']; 'No answer' = $n['silent']; 'Not checked' = $n[''] }
+    }
+    return $rows
+}
+
+function Get-TaskForwardingEvidence {
+    # For the Security console (SEC-LOG-01): what the last check of the "Windows events to syslog" task says about a
+    # server's Security events reaching a syslog server.  Kind 'pass' = the task runs, its files are those that were
+    # deployed, it is connected by TCP or TLS and it reads the Security log; 'warn' = the same, sent by UDP, where
+    # nothing tells whether an event arrives; '' = no evidence either way (not deployed, never checked, the latest
+    # check failed, not running, not connected, or the Security log is not among what it sends).
+    param([string]$Server)
+    $out = [pscustomobject]@{ Kind = ''; Text = '' }
+    $r = Get-CollectorResult -Name 'Tasks' -Server $Server
+    if (-not (Test-ResultCurrent $r)) { return $out }
+    $v = Get-TaskServerVerdict -Result $r -TaskId 'EventsToSyslog'
+    if ([string]$v.State -notin 'In place', 'UDP fallback') { return $out }
+    if (@($v.Facts.Logs | Where-Object { $_.Log -eq 'Security' -and $_.State -eq 'reading' }).Count -eq 0) { return $out }
+    $transport = [string]$v.Facts.Values['Transport']
+    $said = ('the toolkit''s task "Windows events to syslog" runs and sends the Security log to {0}' -f [string]$v.Facts.Values['Server'])
+    $when = Format-LastChecked $r.Checked
+    if ($transport -in 'tcp', 'tls') { $out.Kind = 'pass'; $out.Text = ('{0}, connected by {1} (checked {2})' -f $said, $transport, $when) }
+    else { $out.Kind = 'warn'; $out.Text = ('{0} by UDP - nothing tells whether the events arrive (checked {1})' -f $said, $when) }
+    return $out
+}
+
+# ---------------------------------------------------------------------
+#  THE ACTIONS
+# ---------------------------------------------------------------------
+function Invoke-TaskCheck {
+    # Check: every server named says how the toolkit's tasks stand on it (collector 'Tasks', read-only).
+    param([string[]]$Servers)
+    $targets = @(Remove-RemoteDisabledServers -Names @(Get-UniqueNames $Servers) -Action 'Task check')
+    if ($targets.Count -eq 0) { return @() }
+    $ids = @(Get-TaskCatalogue | ForEach-Object { [string]$_.Id })
+    $summary = { param($r) $first = ([string]@($r.Tasks)[0]).Split('|'); if ($first.Count -gt 2 -and $first[1] -eq '1') { 'task ' + $first[0] + ': ' + $first[2] } else { 'no task of the toolkit' } }
+    return @(Invoke-Collector -Name 'Tasks' -ScriptBlock $script:RemoteTaskCheckScript -ComputerName $targets -ArgumentList @($script:Config.RemoteStaging, $script:TaskSchedulerFolder, $ids) -TimeoutSec 120 -Summary $summary)
+}
+
+function Invoke-TaskProbe {
+    # Estimate volume and Test connection: the task's script, from its text, in a mode that writes nothing, on every
+    # server named (collectors 'TaskEstimate' and 'TaskTest').  Returns the servers asked.
+    param($Task, [string[]]$Servers, [ValidateSet('Estimate', 'TestConnection')][string]$Mode, [int]$Hours = 24)
+    $targets = @(Remove-RemoteDisabledServers -Names @(Get-UniqueNames $Servers) -Action ('Task ' + $Mode))
+    if ($targets.Count -eq 0) { return @() }
+    $facts = Get-TaskScript -Task $Task
+    if (@($facts.Problems).Count -gt 0) { throw ('{0} is not used: {1}' -f $Task.Script, (@($facts.Problems) -join '; ')) }
+    $conf = Get-TaskSettings -TaskId $Task.Id
+    if ($Mode -eq 'Estimate') {
+        $json = Get-TaskConfigJson -Settings $conf -PerCategory
+        $summary = { param($r) if ($r.Failed) { 'FAILED: ' + $r.Failed } else { $sum = 0; foreach ($l in @($r.Lines)) { $f = ([string]$l).Split('|'); if ($f.Count -gt 2) { $sum += [int]$f[2] } }; '{0} event(s) in the last {1} h, read in {2} s' -f $sum, $r.Hours, $r.Seconds } }
+        $null = Invoke-Collector -Name 'TaskEstimate' -ScriptBlock $script:RemoteTaskProbeScript -ComputerName $targets -ArgumentList @($facts.Text, $json, 'Estimate', $Hours, 60) -TimeoutSec 240 -Summary $summary
+    } else {
+        $json = Get-TaskConfigJson -Settings $conf -NoLogs
+        $summary = { param($r) if ($r.Failed) { 'FAILED: ' + $r.Failed } else { (@($r.Lines) -join '; ') } }
+        $null = Invoke-Collector -Name 'TaskTest' -ScriptBlock $script:RemoteTaskProbeScript -ComputerName $targets -ArgumentList @($facts.Text, $json, 'TestConnection', 0, 0) -TimeoutSec 90 -Summary $summary
+    }
+    return $targets
+}
+
+function Get-TaskTestOutcome {
+    # One server's connection test in a word and a sentence: Outcome 'ok', 'failed', 'no test' (UDP has none),
+    # 'no answer' or '' (not tested), and Detail.
+    param([string]$Server)
+    $r = Get-CollectorResult -Name 'TaskTest' -Server $Server
+    if (-not $r) { return [pscustomobject]@{ Outcome = ''; Detail = '' } }
+    if (-not $r.Reachable) { return [pscustomobject]@{ Outcome = 'no answer'; Detail = [string]$r.Error } }
+    if ([string]$r.Failed) { return [pscustomobject]@{ Outcome = 'failed'; Detail = [string]$r.Failed } }
+    $outcome = 'no test'; $detail = ''
+    foreach ($line in @($r.Lines)) {
+        $f = ([string]$line).Split('|', 3)
+        if ($f.Count -lt 3) { continue }
+        if ($f[0] -eq 'OK') { $outcome = 'ok'; $detail = $f[2] }
+        elseif ($f[0] -eq 'FAIL') { $outcome = 'failed'; $detail = $f[2] }
+        elseif (-not $detail) { $detail = $f[2] }
+    }
+    return [pscustomobject]@{ Outcome = $outcome; Detail = $detail }
+}
+
+function Get-TaskChangeText {
+    # One server's answer to Deploy, Start, Stop or Remove in a few words: the change log's Result and the log line.
+    param($Result)
+    if (-not $Result) { return 'not done - an install is running there' }
+    if (-not $Result.Reachable) {
+        if ($Result.PSObject.Properties['TimedOut'] -and $Result.TimedOut) { return ('no answer in time - the change MAY HAVE BEEN MADE on this server: check it (' + [string]$Result.Error + ')') }
+        return ('no answer: ' + [string]$Result.Error)
+    }
+    $unelevated = Get-UnelevatedNote -Result $Result
+    if (-not $Result.Success -and $unelevated) { return ([string]$Result.Message + ' - ' + $unelevated) }
+    return [string]$Result.Message
+}
+
+function Invoke-TaskChange {
+    # The remote call of Deploy, Start, Stop and Remove (collector 'TaskChange'), with the log and the change-log row
+    # of every server.  Never cut short by "Stop waiting": only the time limit ends it.  Returns Server, Success,
+    # Text.
+    param($Task, [string[]]$Servers, [ValidateSet('deploy', 'start', 'stop', 'remove')][string]$Mode, $Change, [string]$Item)
+    $who = Get-OperatorIdentity
+    $changeText = Format-ChangeText $Change
+    $summary = { param($r) [string]$r.Message }
+    if ($script:Results.ContainsKey('TaskChange')) { foreach ($s in @($Servers)) { $script:Results['TaskChange'].Remove($s) } }
+    if ($Mode -eq 'deploy') {
+        $facts = Get-TaskScript -Task $Task
+        $json = Get-TaskConfigJson -Settings (Get-TaskSettings -TaskId $Task.Id)
+        $argList = @($script:Config.RemoteStaging, $script:RemoteStagingScript.ToString(), $script:TaskSchedulerFolder, [string]$Task.Id, [string]$Task.Name, [string]$Task.Script, $facts.Text, $json, [string]$facts.Version, $who, $changeText)
+        $null = Invoke-Collector -Name 'TaskChange' -ScriptBlock $script:RemoteTaskDeployScript -ComputerName $Servers -ArgumentList $argList -TimeoutSec 240 -Summary $summary -NoStop
+    } else {
+        $argList = @($script:Config.RemoteStaging, $script:TaskSchedulerFolder, [string]$Task.Id, [string]$Task.Name, $Mode, $who, $changeText)
+        $null = Invoke-Collector -Name 'TaskChange' -ScriptBlock $script:RemoteTaskControlScript -ComputerName $Servers -ArgumentList $argList -TimeoutSec 180 -Summary $summary -NoStop
+    }
+    $rows = @()
+    foreach ($s in @($Servers)) {
+        $r = Get-CollectorResult -Name 'TaskChange' -Server $s
+        $text = Get-TaskChangeText -Result $r
+        $good = [bool]($r -and $r.Reachable -and $r.Success)
+        Write-PatchLog ('SCHEDULED TASK {0} - {1} ({2}): {3}' -f $s, $Task.Name, $Mode, $text) $(if ($good) { 'OK' } else { 'ERROR' })
+        Write-ChangeLog -Record $Change -Server $s -Action $script:TaskChangeAction -Item $Item -Result $text
+        $rows += [pscustomobject]@{ Server = $s; Success = $good; Text = $text }
+    }
+    return $rows
+}
+
+function Get-ServerListText {
+    # Servers for a question, one on a line: the first -Max, then how many more.
+    param([string[]]$Lines, [int]$Max = 25)
+    $shown = @($Lines | Select-Object -First $Max)
+    $text = $shown -join "`n"
+    if ($Lines.Count -gt $Max) { $text += ("`n... and {0} more" -f ($Lines.Count - $Max)) }
+    return $text
+}
+
+function Invoke-TaskDeploy {
+    # Deploy: the checks before, the questions, the change record, the deployment, then a fresh check.  In this order:
+    # a syslog server and a category are named; the script may be deployed (Get-TaskScript); a fresh status of the
+    # servers (who answers, Trellix Solidcore); servers where Solidcore is enforcing need their own Yes; each server
+    # tries one connection to the syslog server, and those it fails on need their own Yes; the change record; the
+    # confirmation naming the servers; the pre-action confirmations where the Settings tab asks for them before a
+    # command that may change a server.  Returns a sentence for the window, '' when nothing was said.
+    param($Task, [string[]]$Servers)
+    $conf = Get-TaskSettings -TaskId $Task.Id
+    $ticked = @(Get-SyslogCategories -Settings $conf | Where-Object { $_.Ticked })
+    if (-not [string]$conf.Server) { $null = Show-PatcherMessage -Icon 'Warning' -Text 'Name the syslog server first: Settings...'; return '' }
+    if ($ticked.Count -eq 0) { $null = Show-PatcherMessage -Icon 'Warning' -Text 'No category of events is ticked: there is nothing to send. Tick what to send first: Settings...'; return '' }
+    $facts = Get-TaskScript -Task $Task
+    if (@($facts.Problems).Count -gt 0) {
+        Write-PatchLog ('Scheduled task not deployed - {0}: {1}' -f $Task.Script, (@($facts.Problems) -join '; ')) 'ERROR'
+        $null = Show-PatcherMessage -Title 'Not deployed' -Icon 'Error' -Text ("tasks\{0} is not deployed:`n`n{1}" -f $Task.Script, (@($facts.Problems) -join "`n"))
+        return ''
+    }
+    $targets = @(Remove-RemoteDisabledServers -Names @(Get-UniqueNames $Servers) -Action 'Scheduled task')
+    if ($targets.Count -eq 0) { $null = Show-PatcherMessage -Icon 'Warning' -Text "Every ticked server is marked 'winrm: no' in its group file: nothing is sent to such a server."; return '' }
+    $who = Get-OperatorIdentity
+    $target = Get-TaskTargetText -Settings $conf
+    Write-PatchLog ('=== SCHEDULED TASK: deploy "{0}" ({1}) requested by {2} on {3} - checking status first ===' -f $Task.Name, $facts.Version, $who, ($targets -join ', ')) 'INFO'
+    Get-ServerStatus -ComputerName $targets | Out-Null
+    $who = Get-OperatorIdentity   # again: the status check may have asked for other credentials
+    $targets = @(Remove-DuplicateServers $targets)
+    $todo = @()
+    foreach ($c in $targets) {
+        $st = Get-ActionResult -Name 'Status' -Server $c   # the latest check failed = unreachable, whatever the grid still shows
+        if (-not $st -or -not $st.Reachable) { Write-PatchLog "Scheduled task: $c is unreachable - left out" 'WARN'; continue }
+        $todo += $c
+    }
+    if ($todo.Count -eq 0) { $null = Show-PatcherMessage -Icon 'Warning' -Text 'None of the ticked servers answered the status check: nothing was deployed.'; return '' }
+    # Trellix Solidcore: a new script on a server where it is enforcing may be refused when the task starts.  The
+    # toolkit reads the mode and never changes it: such servers are named and need their own Yes; a mode that could
+    # not be read counts the same.
+    $enforcing = @()
+    if (Test-TrellixInUse) { $enforcing = @($todo | Where-Object { (Get-SolidcoreInfo -Status $script:ServerStatus[$_]).State -in 'enforcing', 'unknown' }) }
+    if ($enforcing.Count -gt 0) {
+        $list = Get-ServerListText -Lines @($enforcing | ForEach-Object { '{0}   ({1})' -f $_, (Get-SolidcoreText -Status $script:ServerStatus[$_]) })
+        $a = Show-PatcherMessage -Title 'Trellix Solidcore is not in Update Mode' -Buttons 'YesNo' -Icon 'Warning' -Default 'Button2' -Text ("Trellix Solidcore on these servers is ENFORCING (or could not be read). The task's script is a file Solidcore does not know: it may refuse the script when the task starts, and nothing is sent then.`n`n{0}`n`nThe toolkit does not change the Solidcore mode. Deploy to these servers all the same? (No leaves them out; the check after the deployment shows whether the task runs.)" -f $list)
+        if ($a -ne 'Yes') { $todo = @($todo | Where-Object { $enforcing -notcontains $_ }); Write-PatchLog ("$who answered $a - not deployed while Solidcore is enforcing: " + ($enforcing -join ', ')) 'WARN' }
+        else { Write-PatchLog ("$who chose to deploy while Solidcore is enforcing (the script may be refused there): " + ($enforcing -join ', ')) 'WARN' }
+        if ($todo.Count -eq 0) { return 'Nothing deployed.' }
+    }
+    # one connection from each server to the syslog server (nothing is sent)
+    if ([string]$conf.Protocol -ne 'udp') {
+        $null = Invoke-TaskProbe -Task $Task -Servers $todo -Mode 'TestConnection'
+        $failed = @($todo | Where-Object { (Get-TaskTestOutcome -Server $_).Outcome -in 'failed', 'no answer' })
+        if ($failed.Count -gt 0) {
+            $list = Get-ServerListText -Lines @($failed | ForEach-Object { '{0}   ({1})' -f $_, (Get-TaskTestOutcome -Server $_).Detail }) -Max 12
+            $after = 'the events wait in the event logs until it does'
+            if ($conf.UdpFallback) { $after = 'the task sends by UDP meanwhile, and nothing tells whether that arrives' }
+            $a = Show-PatcherMessage -Title 'The syslog server did not answer' -Buttons 'YesNo' -Icon 'Warning' -Default 'Button2' -Text ("From these servers no connection to {0} could be made:`n`n{1}`n`nDeployed all the same, the task keeps trying - {2}. Deploy to these servers all the same? (No leaves them out.)" -f $target, $list, $after)
+            if ($a -ne 'Yes') { $todo = @($todo | Where-Object { $failed -notcontains $_ }); Write-PatchLog ("$who answered $a - not deployed where the syslog server did not answer: " + ($failed -join ', ')) 'WARN' }
+            else { Write-PatchLog ("$who chose to deploy although the syslog server did not answer: " + ($failed -join ', ')) 'WARN' }
+            if ($todo.Count -eq 0) { return 'Nothing deployed.' }
+        }
+    }
+    $item = ('deploy "{0}" {1} -> {2}; {3} categories' -f $Task.Name, $facts.Version, $target, $ticked.Count)
+    $change = Request-ChangeRecord -Action $script:TaskChangeAction -Servers $todo -Items $item
+    if (-not $change) { return '' }
+    $plain = ''
+    if ([string]$conf.Protocol -ne 'tls') { $plain = ' What is sent by tcp or udp is not encrypted.' }
+    $q = ("Deploy the task ""{0}"" (version {1}) on the {2} server(s) below?`n`nIt runs there as SYSTEM, from now on and after every start of the server, and sends the events of the {3} ticked categories to {4}.{5}`n`nServers:`n{6}" -f $Task.Name, $facts.Version, $todo.Count, $ticked.Count, $target, $plain, (Get-ServerListText -Lines $todo))
+    $answer = Show-PatcherMessage -Title 'Deploy a scheduled task' -Buttons 'YesNo' -Icon 'Warning' -Default 'Button2' -Text $q
+    if ($answer -ne 'Yes') {
+        Write-PatchLog ('Scheduled task not deployed - {0} answered {1}' -f $who, $answer) 'WARN'
+        Write-ChangeLog -Record $change -Server $todo -Action $script:TaskChangeAction -Item $item -Result 'cancelled at the confirmation'
+        return 'Nothing deployed.'
+    }
+    if ($script:Config.CommandAskSafety -and -not (Confirm-SafetyChecks -Servers $todo -Activity 'The scheduled task')) {
+        Write-ChangeLog -Record $change -Server $todo -Action $script:TaskChangeAction -Item $item -Result 'aborted at the safety checks'
+        return 'Nothing deployed.'
+    }
+    Write-ChangeLog -Record $change -Server $todo -Action $script:TaskChangeAction -Item $item -Result 'approved - starting'
+    $rows = @(Invoke-TaskChange -Task $Task -Servers $todo -Mode 'deploy' -Change $change -Item $item)
+    $null = Invoke-TaskCheck -Servers $todo
+    $good = @($rows | Where-Object { $_.Success }).Count
+    $said = ('Deploy and start: done on {0} of {1} server(s)' -f $good, $rows.Count)
+    if ($good -lt $rows.Count) { $said += (' - not on {0}: the list below and the log say why' -f ($rows.Count - $good)) }
+    return $said
+}
+
+function Invoke-TaskControl {
+    # Start, Stop and Remove: the change record, the confirmation naming the servers, the change, then a fresh check.
+    # Returns a sentence for the window, '' when nothing was said.
+    param($Task, [string[]]$Servers, [ValidateSet('start', 'stop', 'remove')][string]$Mode)
+    $targets = @(Remove-RemoteDisabledServers -Names @(Get-UniqueNames $Servers) -Action 'Scheduled task')
+    if ($targets.Count -eq 0) { $null = Show-PatcherMessage -Icon 'Warning' -Text "Every ticked server is marked 'winrm: no' in its group file: nothing is sent to such a server."; return '' }
+    $who = Get-OperatorIdentity
+    $words = @{ start = @('Start', 'The task is enabled and started.'); stop = @('Stop', 'The task is stopped and disabled: it sends nothing until Start. Its files and its place in the event logs stay.')
+        remove = @('Remove', 'The task is stopped and unregistered, and its folder on the server goes - the script, the settings and its place in the event logs.') }
+    $item = ('{0} "{1}"' -f $Mode, $Task.Name)
+    $change = Request-ChangeRecord -Action $script:TaskChangeAction -Servers $targets -Items $item
+    if (-not $change) { return '' }
+    $q = ("{0} the task ""{1}"" on the {2} server(s) below?`n`n{3}`n`nServers:`n{4}" -f $words[$Mode][0], $Task.Name, $targets.Count, $words[$Mode][1], (Get-ServerListText -Lines $targets))
+    $answer = Show-PatcherMessage -Title ($words[$Mode][0] + ' a scheduled task') -Buttons 'YesNo' -Icon 'Warning' -Default 'Button2' -Text $q
+    if ($answer -ne 'Yes') {
+        Write-PatchLog ('Scheduled task: {0} not done - {1} answered {2}' -f $Mode, $who, $answer) 'WARN'
+        Write-ChangeLog -Record $change -Server $targets -Action $script:TaskChangeAction -Item $item -Result 'cancelled at the confirmation'
+        return ''
+    }
+    if ($script:Config.CommandAskSafety -and -not (Confirm-SafetyChecks -Servers $targets -Activity 'The scheduled task')) {
+        Write-ChangeLog -Record $change -Server $targets -Action $script:TaskChangeAction -Item $item -Result 'aborted at the safety checks'
+        return ''
+    }
+    Write-ChangeLog -Record $change -Server $targets -Action $script:TaskChangeAction -Item $item -Result 'approved - starting'
+    $rows = @(Invoke-TaskChange -Task $Task -Servers $targets -Mode $Mode -Change $change -Item $item)
+    $null = Invoke-TaskCheck -Servers $targets
+    $good = @($rows | Where-Object { $_.Success }).Count
+    $said = ('{0}: done on {1} of {2} server(s)' -f $words[$Mode][0], $good, $rows.Count)
+    if ($good -lt $rows.Count) { $said += (' - not on {0}: the log says why' -f ($rows.Count - $good)) }
+    return $said
+}
+
+# ---------------------------------------------------------------------
+#  PAGES: the estimate, the connection test, the report, a server's page
+# ---------------------------------------------------------------------
+function Get-TaskEstimateRows {
+    # The last estimate of the servers named, by category: what a day would bring.  A count that covers fewer hours
+    # than asked (a log that does not go back that far, or a count that was not finished in the time allowed) is
+    # scaled to a day by the hours it covers; one that was not finished and found nothing is listed as unread.
+    # Returns Categories (Category, Source, Servers, 'Events a day', 'MB a day', Busiest), Servers (per server:
+    # Server, Events, MB), Unread (Server, Category, Log, Why) and When (the oldest estimate among them).
+    param([string[]]$Servers)
+    $names = @{}; foreach ($c in @(Get-SyslogCategories)) { $names[$c.Id] = $c }
+    $byCat = [ordered]@{}; $perServer = @(); $unread = @(); $oldest = $null
+    foreach ($s in @($Servers)) {
+        $r = Get-CollectorResult -Name 'TaskEstimate' -Server $s
+        if (-not $r -or -not $r.Reachable) { continue }
+        if ($null -eq $oldest -or $r.Checked -lt $oldest) { $oldest = $r.Checked }
+        if ([string]$r.Failed) { $unread += [pscustomobject]@{ Server = $s; Category = ''; Log = ''; Why = [string]$r.Failed }; continue }
+        $events = 0.0; $bytes = 0.0
+        foreach ($e in @(ConvertFrom-PipeLines -Lines @($r.Lines) -Columns $script:TaskEstimateColumns)) {
+            $label = [string]$e.Label
+            $title = $label; if ($names.ContainsKey($label)) { $title = [string]$names[$label].Name }
+            if ([string]$e.State -notin 'ok', 'partial') {
+                if ([string]$e.State -ne 'not on this server') { $unread += [pscustomobject]@{ Server = $s; Category = $title; Log = [string]$e.Log; Why = [string]$e.State } }
+                continue
+            }
+            $hours = 0.0
+            $given = [double]::TryParse([string]$e.Hours, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$hours)
+            if ([string]$e.State -eq 'partial' -and $given -and $hours -le 0) { $unread += [pscustomobject]@{ Server = $s; Category = $title; Log = [string]$e.Log; Why = 'not counted in the time allowed' }; continue }
+            if (-not $given -or $hours -le 0) { $hours = [double]$r.Hours }
+            if ($hours -le 0) { $hours = 24.0 }
+            $perDay = ([double][int]$e.Count) * 24.0 / [math]::Max(0.05, $hours)
+            $size = $perDay * ([double][int]$e.Average)
+            if (-not $byCat.Contains($label)) { $byCat[$label] = @{ Title = $title; Source = $(if ($names.ContainsKey($label)) { [string]$names[$label].Source } else { '' }); Servers = @{}; Events = 0.0; Bytes = 0.0; Top = ''; TopCount = -1.0 } }
+            $slot = $byCat[$label]
+            if (-not $slot.Servers.ContainsKey($s)) { $slot.Servers[$s] = 0.0 }
+            $slot.Servers[$s] += $perDay; $slot.Events += $perDay; $slot.Bytes += $size
+            if ($slot.Servers[$s] -gt $slot.TopCount) { $slot.TopCount = $slot.Servers[$s]; $slot.Top = $s }
+            $events += $perDay; $bytes += $size
+        }
+        $perServer += [pscustomobject]@{ Server = $s; Events = $events; MB = ($bytes / 1MB) }
+    }
+    $rows = @(foreach ($label in @($byCat.Keys)) {
+        $slot = $byCat[$label]
+        [pscustomobject]@{ Category = $slot.Title; Source = $slot.Source; Servers = $slot.Servers.Count; 'Events a day' = [long][math]::Round($slot.Events); 'MB a day' = [math]::Round($slot.Bytes / 1MB, 1)
+            Busiest = $(if ($slot.TopCount -gt 0) { '{0} ({1:n0})' -f $slot.Top, $slot.TopCount } else { '' }) }
+    })
+    return @{ Categories = @($rows | Sort-Object -Property 'Events a day' -Descending); Servers = $perServer; Unread = $unread; When = $oldest }
+}
+
+function Get-TaskEstimateHtml {
+    # The page after Estimate volume: by category (the loudest first) and by group file; no server but the busiest of
+    # a category is named, and the servers where a log could not be read.
+    param($Task, [string[]]$Servers)
+    $est = Get-TaskEstimateRows -Servers $Servers
+    $total = 0.0; $megabytes = 0.0
+    foreach ($row in @($est.Servers)) { $total += $row.Events; $megabytes += $row.MB }
+    $answered = @($est.Servers).Count
+    $facts = @(@('Servers that answered', ('{0} of {1}' -f $answered, @($Servers).Count)), @('Events a day', ('{0:n0}' -f $total)), @('A second, on average', ('{0:n1}' -f ($total / 86400))), @('MB a day', ('{0:n1}' -f $megabytes)))
+    $byGroup = @(foreach ($g in @($script:Groups)) {
+        if (-not $g) { continue }
+        $mine = @($est.Servers | Where-Object { @($g.Servers) -contains $_.Server })
+        if ($mine.Count -eq 0) { continue }
+        $sum = 0.0; $mb = 0.0; foreach ($row in $mine) { $sum += $row.Events; $mb += $row.MB }
+        [pscustomobject]@{ Group = [string]$g.Name; Servers = $mine.Count; 'Events a day' = [long][math]::Round($sum); 'MB a day' = [math]::Round($mb, 1) }
+    })
+    $sections = @()
+    $sections += @{ Heading = 'By category'; Rows = @($est.Categories); Columns = @('Category', 'Source', 'Servers', 'Events a day', 'MB a day', 'Busiest')
+        Note = 'A day, scaled from the events of the last 24 hours on each server, or of the hours a count covers. An event that two categories select is counted in both, and sent once.' }
+    $sections += @{ Heading = 'By group file'; Rows = $byGroup; Columns = @('Group', 'Servers', 'Events a day', 'MB a day') }
+    if (@($est.Unread).Count -gt 0) { $sections += @{ Heading = 'Not read'; Rows = @($est.Unread | Select-Object -First 200); Columns = @('Server', 'Category', 'Log', 'Why') } }
+    $when = ''; if ($est.When) { $when = ' - estimated ' + ([datetime]$est.When).ToString('yyyy-MM-dd HH:mm') }
+    return (New-DetailsHtml -Title ('Estimated volume: ' + $Task.Name) -Subtitle ('what the ticked categories would send in a day' + $when) -Console 'Commands' -Facts $facts -Sections $sections)
+}
+
+function Get-TaskTestHtml {
+    # The page after Test connection: by group file, and the servers the syslog server did not answer.
+    param($Task, [string[]]$Servers)
+    $conf = Get-TaskSettings -TaskId $Task.Id
+    $outcomes = @{}; foreach ($s in @($Servers)) { $outcomes[$s] = Get-TaskTestOutcome -Server $s }
+    $byGroup = @(foreach ($g in @($script:Groups)) {
+        if (-not $g) { continue }
+        $mine = @(@($g.Servers) | Where-Object { $outcomes.ContainsKey($_) })
+        if ($mine.Count -eq 0) { continue }
+        $n = @{ ok = 0; failed = 0; 'no test' = 0; 'no answer' = 0; '' = 0 }
+        foreach ($s in $mine) { $n[[string]$outcomes[$s].Outcome]++ }
+        [pscustomobject]@{ Group = [string]$g.Name; Servers = $mine.Count; Connected = $n['ok']; 'Not connected' = $n['failed']; 'No answer from the server' = $n['no answer']; 'No test (UDP)' = $n['no test'] }
+    })
+    $failing = @(foreach ($s in @($Servers)) { $o = $outcomes[$s]; if ($o.Outcome -in 'failed', 'no answer') { [pscustomobject]@{ Server = $s; Outcome = $o.Outcome; Why = $o.Detail } } })
+    $good = @(@($Servers) | Where-Object { $outcomes[$_].Outcome -eq 'ok' }).Count
+    $facts = @(@('Syslog server', (Get-TaskTargetText -Settings $conf)), @('Servers that connected', ('{0} of {1}' -f $good, @($Servers).Count)))
+    $sections = @(@{ Heading = 'By group file'; Rows = $byGroup; Columns = @('Group', 'Servers', 'Connected', 'Not connected', 'No answer from the server', 'No test (UDP)')
+            Note = 'One connection from each server to the syslog server, closed again at once: nothing was sent. UDP has no connection to try.' })
+    if ($failing.Count -gt 0) { $sections += @{ Heading = 'Servers that did not connect'; Rows = @($failing | Select-Object -First 200); Columns = @('Server', 'Outcome', 'Why') } }
+    return (New-DetailsHtml -Title ('Connection test: ' + $Task.Name) -Subtitle 'one connection from each ticked server to the syslog server' -Console 'Commands' -Facts $facts -Sections $sections)
+}
+
+function Get-TaskServerRows {
+    # Servers by name with where the task stands on each: every server of the group files for the report, which
+    # may name them all, or those of -Servers (the group file the window shows).  Kind is the verdict's: 'ok', 'act',
+    # 'bad', 'none', 'silent', or '' for a server that was never checked.
+    param($Task, [hashtable]$Verdicts, [string[]]$Servers)
+    $names = @($Verdicts.Keys)
+    if ($PSBoundParameters.ContainsKey('Servers')) { $names = @($Servers) }
+    $rows = @()
+    foreach ($s in @($names | Sort-Object)) {
+        $v = $Verdicts[$s]
+        if (-not $v) { $v = [pscustomobject]@{ State = 'Not checked'; Kind = ''; Detail = ''; Facts = $null } }
+        $g = Get-ServerGroup -Name $s
+        $r = Get-CollectorResult -Name 'Tasks' -Server $s
+        $line = $null; $values = @{}
+        if ($v.Facts) { $line = $v.Facts.Line; $values = $v.Facts.Values }
+        $rows += [pscustomobject]@{ Server = [string]$s; Group = $(if ($g) { [string]$g.Name } else { '' }); State = [string]$v.State; Detail = [string]$v.Detail
+            Version = $(if ($line) { [string]$line.Version } else { '' }); 'Sends by' = [string]$values['Transport']; Sent = [string]$values['Sent']; 'Last sent' = [string]$values['LastSentAt']
+            Deployed = $(if ($line) { [string]$line.DeployedAt } else { '' }); By = $(if ($line) { [string]$line.DeployedBy } else { '' })
+            Checked = $(if ($r -and $r.Checked) { ([datetime]$r.Checked).ToString('yyyy-MM-dd HH:mm') } else { '' })
+            Kind = [string]$v.Kind; Light = $(switch ([string]$v.Kind) { 'ok' { 'Green' } 'act' { 'Amber' } 'bad' { 'Red' } default { '' } }) }
+    }
+    return $rows
+}
+
+function Export-TaskReport {
+    # Report: the task, where it sends to and what; the group files; every server; the categories.  HTML + CSV.
+    param($Task)
+    $conf = Get-TaskSettings -TaskId $Task.Id
+    $facts = Get-TaskScript -Task $Task
+    $verdicts = Get-TaskVerdicts -Task $Task
+    $cats = @(Get-SyslogCategories -Settings $conf)
+    $catRows = @($cats | ForEach-Object { [pscustomobject]@{ Category = $_.Name; Sent = $(if ($_.Ticked) { 'yes' } else { 'no' }); Source = $_.Source; 'Event logs' = ($_.Logs -join '; '); What = $_.About } })
+    $summary = @([pscustomobject]@{ Task = [string]$Task.Name; Version = [string]$facts.Version; Script = ('tasks\' + [string]$Task.Script); Signature = [string]$facts.Signature
+            'Sends to' = (Get-TaskTargetText -Settings $conf); Categories = ('{0} of {1}' -f @($cats | Where-Object { $_.Ticked }).Count, $cats.Count) })
+    $sections = @(
+        @{ Name = 'Group files'; Rows = @(Get-TaskGroupRows -Verdicts $verdicts); Columns = @('Group', 'Servers', 'In place', 'To act on', 'Failing', 'Not deployed', 'No answer', 'Not checked') },
+        @{ Name = 'Servers'; Rows = @(Get-TaskServerRows -Task $Task -Verdicts $verdicts); Columns = @('Server', 'Group', 'State', 'Detail', 'Version', 'Sends by', 'Sent', 'Last sent', 'Deployed', 'By', 'Checked') },
+        @{ Name = 'Categories of events'; Rows = $catRows; Columns = @('Category', 'Sent', 'Source', 'Event logs', 'What') })
+    $notes = @('Where each server stands is what its last check said (the Checked column): press Check for a fresh answer.')
+    if ([string]$conf.Protocol -ne 'tls') { $notes += 'What is sent by tcp or udp is not encrypted.' }
+    $notes += 'Source of a category - ASD: an event query of the Windows Event Forwarding subscriptions ASD publishes with its guidance "Windows event logging and forwarding" (not the ISM). Toolkit: added by the toolkit.'
+    return (Export-ConsoleReport -Console 'Commands' -Prefix 'Tasks' -Title 'Scheduled tasks of the toolkit' -Summary $summary -Sections $sections -Notes $notes)
+}
+
+function Get-TaskDetailSections {
+    # A server's page (Health console): the toolkit's tasks as the last check found them, the event logs the script
+    # reads, the last estimate, the last connection test and the last change - nothing where none has run.  The
+    # state is the one the window and the report give the server: held against the script and the settings of
+    # this toolkit (Get-TaskDeployShas).
+    param([string]$Server)
+    $sections = @()
+    $r = Get-CollectorResult -Name 'Tasks' -Server $Server
+    foreach ($entry in @(Get-TaskCatalogue)) {
+        if ($r) {
+            if (-not $r.Reachable) { $sections += @{ Heading = ('Scheduled task: ' + $entry.Name); Lines = @('the last check failed: ' + [string]$r.Error) } }
+            else {
+                $now = Get-TaskDeployShas -Task $entry
+                $v = Get-TaskServerVerdict -Result $r -TaskId $entry.Id -ScriptSha $now.Script -ConfigSha $now.Config
+                $line = $v.Facts.Line; $values = $v.Facts.Values
+                $rows = @(@('State', [string]$v.State), @('Detail', [string]$v.Detail))
+                if (Get-ResultFailure $r) { $rows += , @('What follows', 'what the server said when it last answered') }
+                if ($line -and ($line.Present -eq '1' -or $line.HasFolder -eq '1')) {
+                    $rows += @(@('Task', ('{0}{1} - {2}{3}' -f $script:TaskSchedulerFolder, $entry.Id, $(if ($line.TaskState) { $line.TaskState } else { 'not registered' }), $(if ($line.RunAs) { ', runs as ' + $line.RunAs } else { '' }))),
+                        @('Last started', [string]$line.LastRun), @('Version of the script', [string]$line.Version), @('Deployed', ('{0} by {1}' -f $line.DeployedAt, $line.DeployedBy)),
+                        @('Sends to', ('{0}:{1} by {2}' -f $values['Config.Server'], $values['Config.Port'], $values['Config.Protocol'])), @('Sends by now', [string]$values['Transport']),
+                        @('Events sent since the script started', ('{0} since {1}' -f $values['Sent'], $values['Started'])), @('Last sent', [string]$values['LastSentAt']),
+                        @('Left out as too old', [string]$values['Skipped']), @('Lines cut to fit', [string]$values['Truncated']), @('Last error', ('{0} {1}' -f $values['LastErrorAt'], $values['LastError']).Trim()))
+                }
+                $shown = @($rows | Where-Object { [string]$_[1] } | ForEach-Object { [pscustomobject]@{ What = $_[0]; Value = $_[1] } })
+                $sections += @{ Heading = ('Scheduled task: {0} (checked {1})' -f $entry.Name, ([datetime]$r.Checked).ToString('yyyy-MM-dd HH:mm:ss')); Rows = $shown; Columns = @('What', 'Value') }
+                $logs = @($v.Facts.Logs | ForEach-Object { [pscustomobject]@{ 'Event log' = $_.Log; State = $_.State; Sent = $_.Sent; 'Too old' = $_.Skipped; 'Lost before read' = $_.GapRecords; 'Last event sent' = $_.LastEventAt; Note = $_.Note } })
+                if ($logs.Count -gt 0) { $sections += @{ Heading = 'Event logs the task reads'; Rows = $logs; Columns = @('Event log', 'State', 'Sent', 'Too old', 'Lost before read', 'Last event sent', 'Note') } }
+                if (@($v.Facts.Notes).Count -gt 0) { $sections += @{ Heading = 'Last warnings of the task''s own log'; Lines = @($v.Facts.Notes) } }
+                if (@($r.Errors).Count -gt 0) { $sections += @{ Heading = 'Not read by the check'; Lines = @($r.Errors) } }
+            }
+        }
+        $last = Get-CollectorResult -Name 'TaskChange' -Server $Server
+        if ($last -and [string]$last.TaskId -eq $entry.Id) { $sections += @{ Heading = 'Last change to the task from this toolkit'; Lines = @(('{0}  {1}: {2}' -f ([datetime]$last.Checked).ToString('yyyy-MM-dd HH:mm:ss'), [string]$last.Kind, (Get-TaskChangeText -Result $last))) } }
+    }
+    $est = Get-CollectorResult -Name 'TaskEstimate' -Server $Server
+    if ($est -and $est.Reachable) {
+        $names = @{}; foreach ($c in @(Get-SyslogCategories)) { $names[$c.Id] = [string]$c.Name }
+        $rows = @(ConvertFrom-PipeLines -Lines @($est.Lines) -Columns $script:TaskEstimateColumns | Where-Object { [string]$_.State -ne 'not on this server' } | ForEach-Object {
+            [pscustomobject]@{ Category = $(if ($names.ContainsKey([string]$_.Label)) { $names[[string]$_.Label] } else { [string]$_.Label }); 'Event log' = $_.Log; Events = $_.Count; 'Average line' = $_.Average
+                Read = $(if ([string]$_.State -eq 'partial' -and [string]$_.Hours -match '^0(\.0+)?$') { 'not counted in the time allowed' } else { $_.State }); 'Hours covered' = $_.Hours } })
+        $head = ('Estimated volume (estimated {0}, the last {1} h)' -f ([datetime]$est.Checked).ToString('yyyy-MM-dd HH:mm'), $est.Hours)
+        if ([string]$est.Failed) { $sections += @{ Heading = $head; Lines = @('not estimated: ' + [string]$est.Failed) } }
+        elseif ($rows.Count -gt 0) { $sections += @{ Heading = $head; Rows = $rows; Columns = @('Category', 'Event log', 'Events', 'Average line', 'Read', 'Hours covered') } }
+    }
+    $test = Get-CollectorResult -Name 'TaskTest' -Server $Server
+    if ($test -and $test.Reachable) {
+        $lines = @(@($test.Lines) | ForEach-Object { ([string]$_).Replace('|', ' - ') })
+        if ([string]$test.Failed) { $lines = @('not tested: ' + [string]$test.Failed) }
+        if ($lines.Count -gt 0) { $sections += @{ Heading = ('Connection test to the syslog server ({0})' -f ([datetime]$test.Checked).ToString('yyyy-MM-dd HH:mm:ss')); Lines = $lines } }
+    }
+    return $sections
+}
+
+function Get-TaskSchedulerHelpHtml {
+    $sections = @()
+    $sections += @{ Heading = 'What this window is for'; Lines = @(
+        'A script of the toolkit''s tasks folder is put on servers as a scheduled task. It runs there as SYSTEM, from the moment it is deployed and after every start of the server.',
+        'One task ships with the toolkit: Windows events to syslog. It sends the ticked categories of Windows events to a syslog server as they are written - what no category selects is never read.',
+        'While the syslog server does not answer, nothing is lost: the Windows event log is the buffer, and the task goes on where it stopped. Events older than a day are then left out and counted.',
+        'The window shows the group files with how many of their servers stand where. Select a group file to see its servers, each with where the task stands on it by its last check; a double-click on a server opens its page.') }
+    $sections += @{ Heading = 'The order of the work'; Lines = @(
+        'Settings... first: the syslog server, and which events are sent.',
+        'Select a group file and tick the servers. The buttons act on the servers ticked in this window, and the ticks go when another group file is selected: what is ticked is always in view.',
+        'Test connection shows whether the servers reach the syslog server; Estimate volume shows what the ticked categories would send.',
+        'Deploy and start puts the task on the ticked servers and starts it. Nothing more is needed: the server''s row then says In place, with what was sent.',
+        'A button waits until a press makes sense. Start is for a task that Stop has stopped, so it waits until such a server is ticked; Stop and Remove wait until a ticked server has the task. A server that was never asked says Not checked: tick it and press Check.') }
+    $sections += @{ Heading = 'The buttons'; Html = (New-HelpTable -Headers @('Button', 'What it does') -Rows @(
+        @((Get-HelpButton 'Settings...' 'LightGreen'), 'Where to send (server, port, protocol), the format of a message, its limits, and which categories of events are sent. Its Format guide says which form which SIEM product reads; its Category guide says what each category selects and what ASD defaults ticks. Saved for the whole team in settings\tasks.json; a server gets them with the next deployment.'),
+        @((Get-HelpButton 'Check' 'LightSkyBlue'), 'Asks the ticked servers how the task stands: is it there, does it run, is its script the one of this toolkit, does it send. Read-only.'),
+        @((Get-HelpButton 'Estimate volume' 'LightSkyBlue'), 'Counts on the ticked servers what each ticked category would have sent in the last 24 hours, and shows it by category and by group file. Read-only: nothing is put on a server and nothing is sent.'),
+        @((Get-HelpButton 'Test connection' 'LightSkyBlue'), 'Each ticked server makes one connection to the syslog server and closes it again. Nothing is sent. UDP has no connection to try.'),
+        @((Get-HelpButton 'Deploy and start' 'Tomato'), 'Puts the script and its settings on the ticked servers and registers and starts the task - a change: a change record and a confirmation first. On a server that has the task already, the script and the settings are replaced and the task goes on where it stopped.'),
+        @(((Get-HelpButton 'Start' 'Tomato') + ' ' + (Get-HelpButton 'Stop' 'Tomato')), 'Stop stops and disables the task: it sends nothing until Start. Its files and its place in the event logs stay. Start enables and starts a task that was stopped. Both are changes.'),
+        @((Get-HelpButton 'Remove' 'LightCoral'), 'Stops and unregisters the task and removes its folder from the server. A change.'),
+        @((Get-HelpButton 'Report'), 'The task, the group files, every server and the categories as a page, with a CSV beside it.'))) }
+    $sections += @{ Heading = 'What the states mean'; Html = (New-HelpTable -Headers @('State', 'Meaning') -Rows @(
+        @((Get-HelpCell 'In place' 'Honeydew'), 'The task runs, its script and settings are those of this toolkit, and it is connected to the syslog server.'),
+        @(((Get-HelpCell 'Outdated' 'Khaki') + ' ' + (Get-HelpCell 'Settings differ' 'Khaki')), 'The task runs with an earlier script, or with earlier settings. Deploy and start puts the present ones there.'),
+        @(((Get-HelpCell 'Stopped' 'Khaki') + ' ' + (Get-HelpCell 'Not running' 'Khaki')), 'The task is disabled (Stop), or it is not running at the moment - Windows starts it again within five minutes.'),
+        @((Get-HelpCell 'UDP fallback' 'Khaki'), 'The syslog server does not answer on TCP: the task sends by UDP meanwhile and goes back to TCP when it answers.'),
+        @((Get-HelpCell 'Log not read' 'Khaki'), 'The Event Log service refused the query of one event log. The other logs are sent.'),
+        @((Get-HelpCell 'Not read' 'Khaki'), 'The toolkit that read this computer was not started with "Run as administrator", or the account that asked a server is not an administrator on it.'),
+        @((Get-HelpCell 'Not connected' 'MistyRose'), 'The task runs and cannot reach the syslog server. The events wait in the event logs.'),
+        @((Get-HelpCell 'Not sending' 'MistyRose'), 'The task runs, and its script has stopped writing its state.'),
+        @((Get-HelpCell 'Changed on the server' 'MistyRose'), 'The script, the settings or the task are not what was deployed. Look at the server before deploying again.'),
+        @((Get-HelpCell 'No answer' 'Gainsboro'), 'The server did not answer the latest check.'))) }
+    $before = @('A script that restarts or shuts down a server, or that was changed after it was signed, is refused.')
+    if (Test-TrellixInUse) { $before += 'Servers where Trellix Solidcore is enforcing are named and need their own Yes: the script is a file Solidcore does not know. The toolkit never changes the Solidcore mode.' }
+    $before += 'Each server tries one connection to the syslog server. Servers it fails on are named and need their own Yes.'
+    $sections += @{ Heading = 'Before a deployment'; Lines = $before }
+    $sections += @{ Heading = 'What is sent'; Lines = @(
+        'One message for each event: a syslog header (RFC 5424, or RFC 3164) and the event in the form picked under "The event as" - json, keyvalue, snare, xml or cef. Each holds the event id, log, provider, record number, level, time, computer, the account, and every value the event carries by its name.',
+        'The categories are data\syslog-events.psd1. Those marked ASD are the event queries of the Windows Event Forwarding subscriptions the Australian Signals Directorate publishes with its guidance "Windows event logging and forwarding", ticked as ASD enables them; the others were added by the toolkit. Add your own in that file.',
+        'tcp and udp are not encrypted. tls is TLS 1.2: the certificate of the syslog server must be valid for its name on each server, or be the one whose SHA256 is entered.',
+        'Every ten minutes the task sends a line of its own (heartbeat) with its counts: a syslog server that hears nothing from a server for longer knows that the task there has stopped.') }
+    $sections += @{ Heading = 'On the server'; Lines = @(
+        'The files are in the staging folder, under tasks\EventsToSyslog: the script, config.json, deployed.txt, state.json (where the script stands in each event log) and sender.log (its own log).',
+        'The scheduled task is \WinRMToolkitTasks\EventsToSyslog. Every deployment, start, stop and removal is written to the change log, to Application event 950 and to change-log.txt on the server.') }
+    return (New-DetailsHtml -Title 'Help: Task Scheduler' -Subtitle 'a script of the toolkit on servers as a scheduled task' -Console 'Commands' -Sections $sections)
+}
+
+# ---------------------------------------------------------------------
+#  THE SETTINGS WINDOW
+# ---------------------------------------------------------------------
+function New-TaskSettingsForm {
+    # Settings... of Task Scheduler: where the task sends to, the format of a message, its limits and which categories
+    # of events are sent.  Returns its state: Form, Task, Server, Port, Protocol, Plain, Fallback, UdpPort, TlsName,
+    # TlsPin, Format, Body, Description, MaxPerSecond, Backfill, UdpMaxBytes, Categories, Count, Says, OK, AsdButton,
+    # FormatGuide, CategoryGuide; and Snare, FormatWas, DescriptionWas, which Update-TaskSettingsForm keeps.
+    param([Parameter(Mandatory = $true)]$Task)
+    $conf = Get-TaskSettings -TaskId $Task.Id
+    $dlg = New-ToolkitDialogForm
+    $dlg.Text = 'Settings: ' + [string]$Task.Name
+    $dlg.Size = New-Object System.Drawing.Size(1120, 688); $dlg.StartPosition = 'CenterParent'; $dlg.MinimizeBox = $false; $dlg.MaximizeBox = $false
+    $dlg.FormBorderStyle = 'FixedDialog'
+    $dlg.Font = New-Object System.Drawing.Font('Segoe UI', 9)
+    $bar = New-DialogButtonBar -Dialog $dlg -Buttons @(@{ Text = 'OK'; Result = 'OK'; Width = 90; Colour = 'LightGreen'; Tip = 'Saves the settings for the whole team' }, @{ Text = 'Cancel'; Result = 'Cancel'; Width = 90 })
+    $says = New-Object System.Windows.Forms.Label
+    $says.AutoSize = $false; $says.AutoEllipsis = $true; $says.ForeColor = 'Firebrick'
+    $says.Location = New-Object System.Drawing.Point(12, 13); $says.Size = New-Object System.Drawing.Size(880, 20)
+    $bar.Panel.Controls.Add($says)
+    $label = {
+        param($Parent, [string]$Caption, [int]$Left, [int]$Top)
+        $l = New-Object System.Windows.Forms.Label
+        $l.Text = $Caption; $l.AutoSize = $true; $l.Location = New-Object System.Drawing.Point($Left, ($Top + 3))
+        $Parent.Controls.Add($l)
+    }
+    # ---- where to ----
+    $to = New-Object System.Windows.Forms.GroupBox
+    $to.Text = 'SYSLOG SERVER'; $to.Location = New-Object System.Drawing.Point(14, 12); $to.Size = New-Object System.Drawing.Size(400, 262)
+    & $label $to 'Server' 14 28
+    $server = New-Object System.Windows.Forms.TextBox
+    $server.Location = New-Object System.Drawing.Point(150, 28); $server.Width = 232; $server.MaxLength = 253; $server.Text = [string]$conf.Server
+    & $label $to 'Port' 14 60
+    $port = New-Object System.Windows.Forms.NumericUpDown
+    $port.Location = New-Object System.Drawing.Point(150, 60); $port.Width = 80; $port.Minimum = 1; $port.Maximum = 65535; $port.Value = [math]::Min(65535, [math]::Max(1, [int]$conf.Port))
+    & $label $to 'Protocol' 14 92
+    $protocol = New-Object System.Windows.Forms.ComboBox
+    $protocol.DropDownStyle = 'DropDownList'; $protocol.Location = New-Object System.Drawing.Point(150, 92); $protocol.Width = 80
+    [void]$protocol.Items.AddRange([object[]]@('tcp', 'udp', 'tls'))
+    $protocol.SelectedItem = [string]$conf.Protocol; if ($protocol.SelectedIndex -lt 0) { $protocol.SelectedIndex = 0 }
+    $plain = New-Object System.Windows.Forms.Label
+    $plain.AutoSize = $true; $plain.Location = New-Object System.Drawing.Point(240, 95); $plain.ForeColor = 'DimGray'
+    $fallback = New-GuiSwitch -Text 'UDP when it does not answer' -Tip 'After three failed connections, until one gets through'
+    $fallback.Location = New-Object System.Drawing.Point(14, 126); $fallback.Checked = [bool]$conf.UdpFallback
+    & $label $to 'UDP port' 14 160
+    $udpPort = New-Object System.Windows.Forms.NumericUpDown
+    $udpPort.Location = New-Object System.Drawing.Point(150, 160); $udpPort.Width = 80; $udpPort.Minimum = 1; $udpPort.Maximum = 65535; $udpPort.Value = [math]::Min(65535, [math]::Max(1, [int]$conf.UdpPort))
+    & $label $to 'Name in the certificate' 14 192
+    $tlsName = New-Object System.Windows.Forms.TextBox
+    $tlsName.Location = New-Object System.Drawing.Point(150, 192); $tlsName.Width = 232; $tlsName.MaxLength = 253; $tlsName.Text = [string]$conf.TlsName
+    $script:Gui['Tips'].SetToolTip($tlsName, 'tls: empty = the server name above')
+    & $label $to 'Certificate SHA256' 14 224
+    $tlsPin = New-Object System.Windows.Forms.TextBox
+    $tlsPin.Location = New-Object System.Drawing.Point(150, 224); $tlsPin.Width = 232; $tlsPin.MaxLength = 100; $tlsPin.Text = [string]$conf.TlsPin
+    $script:Gui['Tips'].SetToolTip($tlsPin, 'tls: accept this one certificate only; empty = any valid one')
+    $to.Controls.AddRange(@($server, $port, $protocol, $plain, $fallback, $udpPort, $tlsName, $tlsPin))
+    # ---- how a message looks ----
+    $how = New-Object System.Windows.Forms.GroupBox
+    $how.Text = 'MESSAGE FORMAT'; $how.Location = New-Object System.Drawing.Point(14, 284); $how.Size = New-Object System.Drawing.Size(400, 160)
+    & $label $how 'Header' 14 28
+    $format = New-Object System.Windows.Forms.ComboBox
+    $format.DropDownStyle = 'DropDownList'; $format.Location = New-Object System.Drawing.Point(150, 28); $format.Width = 232
+    [void]$format.Items.AddRange([object[]]@('rfc5424', 'rfc3164'))
+    $format.SelectedItem = [string]$conf.Format; if ($format.SelectedIndex -lt 0) { $format.SelectedIndex = 0 }
+    & $label $how 'The event as' 14 60
+    $body = New-Object System.Windows.Forms.ComboBox
+    $body.DropDownStyle = 'DropDownList'; $body.Location = New-Object System.Drawing.Point(150, 60); $body.Width = 232
+    [void]$body.Items.AddRange([object[]]@('json', 'keyvalue', 'snare', 'xml', 'cef'))
+    $body.SelectedItem = [string]$conf.Body; if ($body.SelectedIndex -lt 0) { $body.SelectedIndex = 0 }
+    $script:Gui['Tips'].SetToolTip($body, 'json, name=value, Snare, the event''s XML (Splunk) or CEF (Cortex)')
+    $description = New-GuiSwitch -Text 'Add the description of the event' -Tip 'The text Event Viewer shows; makes a line much longer'
+    $description.Location = New-Object System.Drawing.Point(14, 94); $description.Checked = [bool]$conf.Description
+    $formatGuide = New-Object System.Windows.Forms.Button
+    $formatGuide.Text = 'Format guide'; $formatGuide.Size = New-Object System.Drawing.Size(120, 28); $formatGuide.Location = New-Object System.Drawing.Point(262, 122)
+    Set-ButtonFace -Button $formatGuide
+    $script:Gui['Tips'].SetToolTip($formatGuide, 'Header and form of a message, by the product that reads it')
+    $how.Controls.AddRange(@($format, $body, $description, $formatGuide))
+    # ---- how much ----
+    $limits = New-Object System.Windows.Forms.GroupBox
+    $limits.Text = 'LIMITS'; $limits.Location = New-Object System.Drawing.Point(14, 454); $limits.Size = New-Object System.Drawing.Size(400, 128)
+    & $label $limits 'Events a second at most' 14 28
+    $maxRate = New-Object System.Windows.Forms.NumericUpDown
+    $maxRate.Location = New-Object System.Drawing.Point(230, 28); $maxRate.Width = 80; $maxRate.Minimum = 1; $maxRate.Maximum = 5000; $maxRate.Value = [math]::Min(5000, [math]::Max(1, [int]$conf.MaxPerSecond))
+    & $label $limits 'Older events at the first start (hours)' 14 60
+    $backfill = New-Object System.Windows.Forms.NumericUpDown
+    $backfill.Location = New-Object System.Drawing.Point(230, 60); $backfill.Width = 80; $backfill.Minimum = 0; $backfill.Maximum = 8760; $backfill.Value = [math]::Min(8760, [math]::Max(0, [int]$conf.BackfillHours))
+    $script:Gui['Tips'].SetToolTip($backfill, '0 = only what is written after the task first starts on a server')
+    & $label $limits 'UDP message at most (bytes)' 14 92
+    $udpMax = New-Object System.Windows.Forms.NumericUpDown
+    $udpMax.Location = New-Object System.Drawing.Point(230, 92); $udpMax.Width = 80; $udpMax.Minimum = 480; $udpMax.Maximum = 8000; $udpMax.Increment = 100; $udpMax.Value = [math]::Min(8000, [math]::Max(480, [int]$conf.UdpMaxBytes))
+    $script:Gui['Tips'].SetToolTip($udpMax, 'A longer event is cut. Over about 1,400 a datagram travels in parts')
+    $limits.Controls.AddRange(@($maxRate, $backfill, $udpMax))
+    # ---- what ----
+    $what = New-Object System.Windows.Forms.GroupBox
+    $what.Text = 'EVENTS TO SEND'; $what.Location = New-Object System.Drawing.Point(428, 12); $what.Size = New-Object System.Drawing.Size(664, 570)
+    $list = New-Object System.Windows.Forms.ListView
+    $list.View = 'Details'; $list.CheckBoxes = $true; $list.FullRowSelect = $true; $list.GridLines = $true; $list.HideSelection = $false; $list.MultiSelect = $false; $list.ShowItemToolTips = $true
+    $list.Location = New-Object System.Drawing.Point(12, 24); $list.Size = New-Object System.Drawing.Size(640, 500)
+    [void]$list.Columns.Add('Category', 322); [void]$list.Columns.Add('From', 50); [void]$list.Columns.Add('Event logs', 244)
+    foreach ($c in @(Get-SyslogCategories -Settings $conf)) {
+        $it = New-Object System.Windows.Forms.ListViewItem([string]$c.Name)
+        [void]$it.SubItems.Add([string]$c.Source)
+        [void]$it.SubItems.Add((@($c.Logs | ForEach-Object { ($_ -replace '^Microsoft-Windows-', '') }) -join '; '))
+        $it.Tag = [string]$c.Id; $it.Checked = [bool]$c.Ticked; $it.ToolTipText = [string]$c.About
+        [void]$list.Items.Add($it)
+    }
+    $count = New-Object System.Windows.Forms.Label
+    $count.AutoSize = $true; $count.Location = New-Object System.Drawing.Point(12, 538); $count.ForeColor = 'DimGray'
+    $categoryGuide = New-Object System.Windows.Forms.Button
+    $categoryGuide.Text = 'Category guide'; $categoryGuide.Size = New-Object System.Drawing.Size(120, 28); $categoryGuide.Location = New-Object System.Drawing.Point(402, 532)
+    Set-ButtonFace -Button $categoryGuide
+    $script:Gui['Tips'].SetToolTip($categoryGuide, 'What each category selects, and what the ASD defaults tick')
+    $asd = New-Object System.Windows.Forms.Button
+    $asd.Text = 'ASD defaults'; $asd.Size = New-Object System.Drawing.Size(120, 28); $asd.Location = New-Object System.Drawing.Point(532, 532)
+    Set-ButtonFace -Button $asd
+    $script:Gui['Tips'].SetToolTip($asd, 'Ticks ASD''s categories as ASD enables them; the others as shipped')
+    $what.Controls.AddRange(@($list, $count, $categoryGuide, $asd))
+    $dlg.Controls.AddRange(@($to, $how, $limits, $what))
+    $dlg.AcceptButton = $bar.Buttons[0]; $dlg.CancelButton = $bar.Buttons[1]
+    $state = @{ Form = $dlg; Task = $Task; Server = $server; Port = $port; Protocol = $protocol; Plain = $plain; Fallback = $fallback; UdpPort = $udpPort; TlsName = $tlsName; TlsPin = $tlsPin
+        Format = $format; Body = $body; Description = $description; MaxPerSecond = $maxRate; Backfill = $backfill; UdpMaxBytes = $udpMax; Categories = $list; Count = $count; Says = $says
+        OK = $bar.Buttons[0]; AsdButton = $asd; FormatGuide = $formatGuide; CategoryGuide = $categoryGuide; Snare = $false; FormatWas = ''; DescriptionWas = $false }
+    $dlg.Tag = $state
+    $protocol.Add_SelectedIndexChanged({ $f = $this.FindForm(); if ($f -and $f.Tag) { Update-TaskSettingsForm -State $f.Tag } })
+    $body.Add_SelectedIndexChanged({ $f = $this.FindForm(); if ($f -and $f.Tag) { Update-TaskSettingsForm -State $f.Tag } })
+    $fallback.Add_CheckedChanged({ $f = $this.FindForm(); if ($f -and $f.Tag) { Update-TaskSettingsForm -State $f.Tag } })
+    $list.Add_ItemChecked({ $f = $this.FindForm(); if ($f -and $f.Tag) { Update-TaskSettingsForm -State $f.Tag } })
+    $asd.Add_Click({
+        $st = $this.FindForm().Tag
+        $on = @{}; foreach ($c in @(Get-SyslogCategories)) { $on[$c.Id] = [bool]$c.On }
+        foreach ($it in @($st.Categories.Items)) { $it.Checked = [bool]$on[[string]$it.Tag] }
+    })
+    $formatGuide.Add_Click({ Show-TaskGuide -Form $this.FindForm() -Kind 'Format' })
+    $categoryGuide.Add_Click({ Show-TaskGuide -Form $this.FindForm() -Kind 'Category' })
+    # OK with something wrong: the window stays and says what
+    $dlg.Add_FormClosing({
+        $st = $this.Tag
+        if (-not $st -or $this.DialogResult -ne [System.Windows.Forms.DialogResult]::OK) { return }
+        $wrong = Get-TaskSettingsProblem -Settings (Read-TaskSettingsForm -State $st)
+        if ($wrong) { $st.Says.Text = $wrong; $_.Cancel = $true }
+    })
+    Update-TaskSettingsForm -State $state
+    return $state
+}
+
+function Update-TaskSettingsForm {
+    # What follows from the protocol picked: whether what is sent is encrypted, and which boxes belong to it; what
+    # follows from the form of the event; and the count of ticked categories.
+    param($State)
+    # a Snare line has a header of its own and is the description of the event: the two boxes show that and cannot
+    # be changed; with another form they are back as they were
+    $asSnare = ([string]$State.Body.SelectedItem -eq 'snare')
+    if ($asSnare -and -not $State.Snare) {
+        $State.FormatWas = [string]$State.Format.SelectedItem; $State.DescriptionWas = [bool]$State.Description.Checked
+        $State.Format.SelectedItem = 'rfc3164'; $State.Description.Checked = $true
+    } elseif (-not $asSnare -and $State.Snare) {
+        $State.Format.SelectedItem = [string]$State.FormatWas; $State.Description.Checked = [bool]$State.DescriptionWas
+    }
+    $State.Snare = $asSnare
+    $State.Format.Enabled = (-not $asSnare); $State.Description.Enabled = (-not $asSnare)
+    $picked = [string]$State.Protocol.SelectedItem
+    $State.Plain.Text = $(if ($picked -eq 'tls') { 'encrypted (TLS 1.2)' } else { 'not encrypted' })
+    $State.Fallback.Enabled = ($picked -ne 'udp')
+    $State.UdpPort.Enabled = ($picked -ne 'udp' -and $State.Fallback.Checked)
+    $State.UdpMaxBytes.Enabled = ($picked -eq 'udp' -or $State.Fallback.Checked)
+    $State.TlsName.Enabled = ($picked -eq 'tls'); $State.TlsPin.Enabled = ($picked -eq 'tls')
+    $State.Count.Text = ('{0} of {1} ticked' -f $State.Categories.CheckedItems.Count, $State.Categories.Items.Count)
+    $State.Says.Text = ''
+}
+
+function Read-TaskSettingsForm {
+    # The settings as the Settings window holds them.
+    param($State)
+    $out = [ordered]@{}
+    foreach ($k in $script:TaskSettingsDefaults.Keys) { $out[$k] = $script:TaskSettingsDefaults[$k] }
+    $out.Server = ([string]$State.Server.Text).Trim(); $out.Port = [int]$State.Port.Value; $out.Protocol = [string]$State.Protocol.SelectedItem
+    $out.UdpFallback = [bool]$State.Fallback.Checked; $out.UdpPort = [int]$State.UdpPort.Value; $out.UdpMaxBytes = [int]$State.UdpMaxBytes.Value
+    $out.TlsName = ([string]$State.TlsName.Text).Trim(); $out.TlsPin = (([string]$State.TlsPin.Text) -replace '[^0-9A-Fa-f]', '').ToUpper()
+    $out.Format = [string]$State.Format.SelectedItem; $out.Body = [string]$State.Body.SelectedItem; $out.Description = [bool]$State.Description.Checked
+    $out.MaxPerSecond = [int]$State.MaxPerSecond.Value; $out.BackfillHours = [int]$State.Backfill.Value
+    $out.Categories = @(foreach ($it in @($State.Categories.Items)) { if ($it.Checked) { [string]$it.Tag } })
+    return $out
+}
+
+function Show-TaskSettingsDialog {
+    # $true when OK saved the settings
+    param($Task, $Owner = $null)
+    $st = New-TaskSettingsForm -Task $Task
+    try {
+        $answer = $(if ($Owner) { $st.Form.ShowDialog($Owner) } else { $st.Form.ShowDialog() })
+        if ($answer -ne 'OK') { return $false }
+        $new = Read-TaskSettingsForm -State $st
+        Save-TaskSettings -TaskId $Task.Id -Settings $new
+        Write-PatchLog ('Task Scheduler: settings of "{0}" saved by {1} - sends to {2}, {3} categories ticked' -f $Task.Name, (Get-OperatorIdentity), (Get-TaskTargetText -Settings $new), @($new.Categories).Count) 'INFO'
+        return $true
+    } finally { $st.Form.Dispose() }
+}
+
+# ---------------------------------------------------------------------
+#  THE GUIDES OF THE SETTINGS WINDOW
+# ---------------------------------------------------------------------
+function Get-TaskFormatExamples {
+    # One made-up event - Security 4740, a user account was locked out - in each form of a message, as the task's
+    # script writes it under an RFC 5424 header (Lines: Form, Line; a tab of a Snare line is written <tab>), and the
+    # three headers as they begin such a message (Heads).
+    $lines = @(
+        [pscustomobject]@{ Form = 'json'; Line = '<110>1 2026-12-14T03:21:07.123456Z dc01.corp.example Microsoft-Windows-Security-Auditing 624 4740 - {"EventID":4740,"Channel":"Security","Provider":"Microsoft-Windows-Security-Auditing","RecordId":812345,"Level":"Audit Success","Task":13824,"Opcode":0,"Keywords":"0x8020000000000000","Computer":"dc01.corp.example","UserSid":"","ProcessId":624,"Time":"2026-12-14T03:21:07.1234567Z","Data":{"TargetUserName":"alex.sample","TargetDomainName":"WS-0142","TargetSid":"S-1-5-21-1111111111-2222222222-3333333333-1104","SubjectUserSid":"S-1-5-18","SubjectUserName":"DC01$","SubjectDomainName":"CORP","SubjectLogonId":"0x3e7"}}' },
+        [pscustomobject]@{ Form = 'keyvalue'; Line = '<110>1 2026-12-14T03:21:07.123456Z dc01.corp.example Microsoft-Windows-Security-Auditing 624 4740 - EventID=4740 Channel=Security Provider=Microsoft-Windows-Security-Auditing RecordId=812345 Level="Audit Success" Task=13824 Opcode=0 Keywords=0x8020000000000000 Computer=dc01.corp.example UserSid="" ProcessId=624 Time=2026-12-14T03:21:07.1234567Z TargetUserName=alex.sample TargetDomainName=WS-0142 TargetSid=S-1-5-21-1111111111-2222222222-3333333333-1104 SubjectUserSid=S-1-5-18 SubjectUserName=DC01$ SubjectDomainName=CORP SubjectLogonId=0x3e7' },
+        [pscustomobject]@{ Form = 'snare'; Line = '<110>Dec 14 03:21:07 dc01.corp.example MSWinEventLog<tab>1<tab>Security<tab>812345<tab>Mon Dec 14 03:21:07 2026<tab>4740<tab>Microsoft-Windows-Security-Auditing<tab>N/A<tab>N/A<tab>Success Audit<tab>dc01.corp.example<tab>User Account Management<tab><tab>A user account was locked out.    Subject:   Security ID:  S-1-5-18   Account Name:  DC01$   Account Domain:  CORP   Logon ID:  0x3E7    Account That Was Locked Out:   Security ID:  S-1-5-21-1111111111-2222222222-3333333333-1104   Account Name:  alex.sample    Additional Information:   Caller Computer Name: WS-0142<tab>812345' },
+        [pscustomobject]@{ Form = 'xml'; Line = '<110>1 2026-12-14T03:21:07.123456Z dc01.corp.example Microsoft-Windows-Security-Auditing 624 4740 - <Event xmlns=''http://schemas.microsoft.com/win/2004/08/events/event''><System><Provider Name=''Microsoft-Windows-Security-Auditing'' Guid=''{54849625-5478-4994-a5ba-3e3b0328c30d}''/><EventID>4740</EventID><Version>0</Version><Level>0</Level><Task>13824</Task><Opcode>0</Opcode><Keywords>0x8020000000000000</Keywords><TimeCreated SystemTime=''2026-12-14T03:21:07.123456700Z''/><EventRecordID>812345</EventRecordID><Correlation/><Execution ProcessID=''624'' ThreadID=''2172''/><Channel>Security</Channel><Computer>dc01.corp.example</Computer><Security/></System><EventData><Data Name=''TargetUserName''>alex.sample</Data><Data Name=''TargetDomainName''>WS-0142</Data><Data Name=''TargetSid''>S-1-5-21-1111111111-2222222222-3333333333-1104</Data><Data Name=''SubjectUserSid''>S-1-5-18</Data><Data Name=''SubjectUserName''>DC01$</Data><Data Name=''SubjectDomainName''>CORP</Data><Data Name=''SubjectLogonId''>0x3e7</Data></EventData></Event>' },
+        [pscustomobject]@{ Form = 'cef'; Line = '<110>1 2026-12-14T03:21:07.123456Z dc01.corp.example Microsoft-Windows-Security-Auditing 624 4740 - CEF:0|Microsoft|Microsoft Windows||Microsoft-Windows-Security-Auditing:4740|User Account Management|3|rt=1797218467123 externalId=4740 cat=Security dvchost=dc01.corp.example dvcpid=624 outcome=success Provider=Microsoft-Windows-Security-Auditing RecordId=812345 Level=Audit Success Task=13824 Opcode=0 Keywords=0x8020000000000000 TargetUserName=alex.sample TargetDomainName=WS-0142 TargetSid=S-1-5-21-1111111111-2222222222-3333333333-1104 SubjectUserSid=S-1-5-18 SubjectUserName=DC01$ SubjectDomainName=CORP SubjectLogonId=0x3e7' })
+    $heads = [ordered]@{
+        rfc5424 = '<110>1 2026-12-14T03:21:07.123456Z dc01.corp.example Microsoft-Windows-Security-Auditing 624 4740 -'
+        rfc3164 = '<110>Dec 14 03:21:07 dc01 Microsoft-Windows-Security-Audit:'
+        snare   = '<110>Dec 14 03:21:07 dc01.corp.example MSWinEventLog' }
+    return [pscustomobject]@{ Lines = $lines; Heads = $heads }
+}
+
+function Get-TaskFormatGuideHtml {
+    # The page behind "Format guide" of the Settings window: what a message is made of, the headers, the five forms of
+    # the event, which of them a SIEM product reads and what is set on its side, one event in each form, and how a
+    # message that is too long is cut.
+    $ex = Get-TaskFormatExamples
+    $either = 'rfc5424 or rfc3164'
+    $sections = @()
+    $sections += @{ Heading = 'A message'; Lines = @(
+        'One event is one message: a syslog header, then the event in the form picked under "The event as". By tcp and tls a message is one line; by udp it is one datagram.',
+        'Pick the form that the product reading the messages knows already. The header only has to be one that its syslog input takes.',
+        'Each form follows what its vendor publishes; none was tried against the product it is meant for. Look at the first events there - its fields, its ready-made rules - before the form is relied on.') }
+    $sections += @{ Heading = 'Header'
+        Note = 'The number in front is the priority: facility 13 (log audit) and the severity of the event - 2 critical, 3 error, 4 warning or a failed audit, 6 information or a successful audit, 7 verbose. With cef under rfc3164 no tag is written: CEF: follows the name of the computer.'
+        Html = (New-HelpTable -Headers @('Header', 'It begins', 'What it holds', 'Pick it for') -Rows @(
+            @('rfc5424', [string]$ex.Heads.rfc5424, 'The priority and the version 1, the time in UTC with its year, the full name of the computer, the provider, the process id and the event id.', 'A syslog server of today. The default.'),
+            @('rfc3164', [string]$ex.Heads.rfc3164, 'The priority, the server''s own time without a year, the short name of the computer, and the first 32 characters of the provider as the tag.', 'A syslog server that takes only the older form.'),
+            @('with snare', [string]$ex.Heads.snare, 'Snare''s own header: the server''s own time, the full name of the computer, and MSWinEventLog where the tag would be.', 'Set by the form: with snare picked, the Header box shows rfc3164 and waits.'))) }
+    $sections += @{ Heading = 'The event as'; Html = (New-HelpTable -Headers @('Choice', 'What a message holds', 'Who reads it') -Rows @(
+        @('json', 'One JSON object: EventID, Channel, Provider, RecordId, Level, Task, Opcode, Keywords, Computer, UserSid, ProcessId, Time, and under Data every value of the event by its name.', 'Any receiver that reads JSON. The names are the toolkit''s own, so a SIEM needs them mapped once.'),
+        @('keyvalue', 'The same names and values as name=value pairs.', 'A receiver that splits a line into pairs and reads no JSON.'),
+        @('snare', 'The line of a Snare agent: MSWinEventLog, then fourteen values with a tab before each. The description of the event is one of them, so it is always read. The account is the name Windows gives for the SID the event carries, N/A for an event that carries none.', 'Snare Central, and a SIEM or syslog server with a parser for Snare lines.'),
+        @('xml', 'The event''s XML as Windows renders it, on one line.', 'Splunk: the Splunk Add-on for Microsoft Windows reads this text under the source type XmlWinEventLog.'),
+        @('cef', 'The Common Event Format: a header of seven parts - Microsoft, Microsoft Windows, the provider with the event id, the category, a severity - then every value of the event as a key of its own.', 'Cortex XSIAM, ArcSight, Microsoft Sentinel and other receivers that read CEF.'))) }
+    $sections += @{ Heading = 'By product'; Html = (New-HelpTable -Headers @('Product', 'The event as', 'Header', 'On its side') -Rows @(
+        @('Splunk', 'xml', $either, 'The Splunk Add-on for Microsoft Windows, with the source type XmlWinEventLog set on the input: Splunk does not know by itself what arrives at a network input. Splunk does not say how the add-on takes the syslog header in front of the XML.'),
+        @('Cortex XSIAM', 'cef', $either, 'The Syslog Collector of the Broker VM, with the format CEF. It takes the syslog header off, makes a field of every key and puts the events in a dataset named after vendor and product. The rules Cortex ships for Windows events are written for its own agent and for Windows Event Collector.'),
+        @('Snare Central, or a parser for Snare lines', 'snare', 'Snare''s own', 'A parser for Snare looks for MSWinEventLog and counts the values behind it. The kind of account is N/A and the data value is empty.'),
+        @('Microsoft Sentinel', 'cef', $either, 'A Linux log forwarder with the Azure Monitor Agent and the connector Common Event Format (CEF) via AMA: the events land in the table CommonSecurityLog. Any other form lands in the table Syslog as text.'),
+        @('IBM QRadar', 'snare', 'Snare''s own', 'The log source type Microsoft Windows Security Event Log with the protocol Syslog, which IBM names for Snare and other third-party Windows agents.'),
+        @('ArcSight', 'cef', $either, 'CEF is ArcSight''s own format. Vendor, product and the class of an event are written as ArcSight''s own connector writes Windows events.'),
+        @('Another receiver', 'json or keyvalue', $either, 'json where it reads JSON, keyvalue where it splits a line into pairs. The names are the toolkit''s own: the fields are mapped there once.'))) }
+    $text = (@(foreach ($one in @($ex.Lines)) { [string]$one.Form; [string]$one.Line; '' }) -join "`r`n").TrimEnd()
+    $sections += @{ Heading = 'One event in each form'; Text = $text
+        Note = 'Event 4740 of the Security log - a user account was locked out - as each form writes it under an RFC 5424 header, without the description except in the Snare line. Each is one message; a tab is shown as <tab>. An event of the Security log usually carries no account of its own, so the Snare line says N/A: its accounts are among its values and in the description.' }
+    $sections += @{ Heading = 'Length and characters'; Lines = @(
+        'Messages go out as UTF-8. A json or keyvalue message holds ASCII only, any other character as \uXXXX; the other three forms keep such a character as it is.',
+        'A message of more than 8,000 bytes - by UDP of more than "UDP message at most", 4,000 unless it was changed - loses its description first. Then its longest values are cut, and it says so: Truncated in json, keyvalue and cef, ...[truncated] at the end of a cut value in xml. In a snare message only the description is cut, and <truncated N bytes> ends it.',
+        'xml is the longest of the five forms. An event''s XML that is still too long loses its last values, and a comment in their place says how many.',
+        'By UDP a message of more than about 1,400 bytes travels in parts on an Ethernet network. Where something on the way does not let the parts through, 1,400 as "UDP message at most" keeps every message in one piece, cut where it is longer.',
+        '"Add the description of the event" puts the text Event Viewer shows into the message: Message in json and keyvalue, a RenderingInfo element in xml, msg in cef. It makes a message much longer and costs the server more work for every event.') }
+    return (New-DetailsHtml -Title 'Format guide: Windows events to syslog' -Subtitle 'the header and the form of a message, and the product that reads it' -Console 'Commands' -Sections $sections)
+}
+
+function Get-TaskCategoryGuideHtml {
+    # The page behind "Category guide" of the Settings window: where the categories come from and where ASD publishes
+    # them, what the ASD defaults button ticks, the controls of the ASD ISM that name a kind of event a category
+    # selects, and every category with the event logs it reads and what it selects.
+    $cats = @(Get-SyslogCategories)
+    $refs = Get-SyslogReferences
+    $fromAsd = @($cats | Where-Object { $_.Source -eq 'ASD' })
+    $own = @($cats | Where-Object { $_.Source -ne 'ASD' })
+    $ownOn = @($own | Where-Object { $_.On } | ForEach-Object { [string]$_.Name })
+    $ownSays = 'Of the {0} other categories it ticks none.' -f $own.Count
+    if ($ownOn.Count -gt 0) { $ownSays = 'Of the {0} other categories it ticks: {1}.' -f $own.Count, ($ownOn -join ', ') }
+    $notIsm = 'That guidance is a publication of its own: the queries are not part of the Information Security Manual (ISM).'
+    if (@($refs.Controls).Count -gt 0) { $notIsm += ' The controls of the ISM that name such events are under ASD ISM controls.' }
+    $sections = @()
+    $sections += @{ Heading = 'Where the categories come from'; Lines = @(@(
+        'A category is a set of event queries of the kind a Windows Event Forwarding subscription holds: the event log, the events to send, and events among them to leave out. An event that no ticked category selects is never read.',
+        ('From ASD ({0}): the queries of the Windows Event Forwarding subscriptions that the Australian Signals Directorate publishes with its guidance "Windows event logging and forwarding", each as it is written in the subscription file named below.' -f $fromAsd.Count),
+        $(if ($refs.Guidance) { 'The guidance: ' + $refs.Guidance }),
+        $notIsm,
+        ('From Toolkit ({0}): added by the toolkit, not from ASD.' -f $own.Count),
+        'The categories are data\syslog-events.psd1. Add your own there; a category whose event log a server does not have is passed over on that server.') | Where-Object { $_ }) }
+    $sections += @{ Heading = 'ASD defaults'; Lines = @(@(
+        ('Each subscription file of ASD says whether the subscription is enabled. The button ASD defaults puts the ticks back to that: {0} of the {1} ASD categories ticked.' -f @($fromAsd | Where-Object { $_.On }).Count, $fromAsd.Count),
+        $(if ($refs.Repository) { 'The subscription files, in the folder events: ' + $refs.Repository }),
+        $ownSays,
+        'These are also the ticks of the window until somebody saves others. OK saves the ticks for the whole team; a server gets them with the next deployment.') | Where-Object { $_ }) }
+    if (@($refs.Controls).Count -gt 0) {
+        $named = @($refs.Controls | ForEach-Object { [pscustomobject]@{ Control = [string]$_.Control; 'What it says' = [string]$_.Text; 'Categories with such events' = [string]$_.Categories; Note = [string]$_.Note } })
+        $sections += @{ Heading = 'ASD ISM controls'
+            Note = ('ASD ISM, {0}. A control is listed where a category selects the kind of event its text names. That a category is sent is evidence for the control, not a rating of it: what a server records and what the facility does with the events are not seen from here.' -f $refs.Release)
+            Rows = $named; Columns = @('Control', 'What it says', 'Categories with such events', 'Note'); NoWrap = @('Control') }
+    }
+    $rows = @($cats | ForEach-Object { [pscustomobject]@{ Category = [string]$_.Name; From = [string]$_.Source; 'ASD defaults' = $(if ($_.On) { 'ticked' } else { 'not ticked' })
+            'Event logs' = (@($_.Logs | ForEach-Object { $_ -replace '^Microsoft-Windows-', '' }) -join '; '); 'Subscription file' = [string]$_.File; 'What it selects' = [string]$_.About } })
+    $sections += @{ Heading = 'The categories'; Rows = $rows; Columns = @('Category', 'From', 'ASD defaults', 'Event logs', 'Subscription file', 'What it selects'); NoWrap = @('From', 'ASD defaults') }
+    return (New-DetailsHtml -Title 'Category guide: Windows events to syslog' -Subtitle 'where the categories of events come from, and what the ASD defaults tick' -Console 'Commands' -Sections $sections)
+}
+
+function Show-TaskGuide {
+    # A guide of the Settings window, shown as a page over it: the format of a message, or the categories of events.
+    param($Form, [ValidateSet('Format', 'Category')][string]$Kind)
+    try {
+        if ($Kind -eq 'Format') { Show-DetailsWindow -Title 'Format guide' -Html (Get-TaskFormatGuideHtml) -Owner $Form }
+        else { Show-DetailsWindow -Title 'Category guide' -Html (Get-TaskCategoryGuideHtml) -Owner $Form }
+    } catch {
+        Write-PatchLog ('Task Scheduler ({0} guide): {1}' -f $Kind, (Get-ShortError $_)) 'ERROR'
+        if ($Form -and $Form.Tag -and $Form.Tag.Says) { $Form.Tag.Says.Text = ('{0} guide: {1}' -f $Kind, (Get-ShortError $_)) }
+    }
+}
+
+# ---------------------------------------------------------------------
+#  THE TASK SCHEDULER WINDOW
+# ---------------------------------------------------------------------
+function Get-TaskActionServers {
+    # Of the servers named, those Start, Stop or Remove applies to by what the last check of each said: Start where
+    # the task is there and does not run, Stop where it is there and not disabled, Remove where the task or its folder
+    # is there.  A server that was never checked, that gave no answer or whose tasks could not be read is not among
+    # them.
+    param([hashtable]$Verdicts, [string[]]$Servers, [ValidateSet('Start', 'Stop', 'Remove')][string]$Action)
+    $fit = @()
+    foreach ($s in @($Servers)) {
+        $v = $null; if ($Verdicts) { $v = $Verdicts[$s] }
+        if (-not $v -or [string]$v.State -in 'Not checked', 'No answer', 'Not read' -or -not $v.Facts -or -not $v.Facts.Line) { continue }
+        $line = $v.Facts.Line
+        $present = ($line.Present -eq '1')
+        $applies = $false
+        switch ($Action) {
+            'Start' { $applies = ($present -and [string]$line.TaskState -ne 'Running') }
+            'Stop' { $applies = ($present -and [string]$line.TaskState -ne 'Disabled') }
+            'Remove' { $applies = ($present -or $line.HasFolder -eq '1') }
+        }
+        if ($applies) { $fit += $s }
+    }
+    return $fit
+}
+
+function Get-TaskServerPageHtml {
+    # A server's page from the Task Scheduler window: the task as the last check found it, the event logs it reads,
+    # the last change, the last estimate and the last connection test (Get-TaskDetailSections).  '' while nothing
+    # has been asked of the server.
+    param([string]$Server)
+    $sections = @(Get-TaskDetailSections -Server $Server)
+    if ($sections.Count -eq 0) { return '' }
+    return (New-DetailsHtml -Title $Server -Subtitle 'the scheduled tasks of the toolkit on this server' -Console 'Commands' -Sections $sections)
+}
+
+function New-TaskSchedulerForm {
+    # The tasks (one row each), the group files with how many of their servers stand where, and the servers of the
+    # group file that is selected - each with a tick box and with where the task stands on it.  The buttons of the
+    # upper bar are in the order of the work (the settings, what asks, what changes) and act on the servers ticked in
+    # this window; a button waits, with a pale face, until a press makes sense (Update-TaskSchedulerButtons).
+    # -Group: the group file shown first; without it, or where no group file has that name, the first one that has
+    # servers.
+    # Returns its state: Form, Group, Verdicts, HasTarget, Tasks, Groups, Servers, ServersInfo, Status, Hint,
+    # SettingsButton, Check, Estimate, Test, Deploy, Start, Stop, Remove, TickAll, UntickAll, Report, Help, Close,
+    # ServerButtons, Buttons, Busy, Filling.
+    param([string]$Group = '')
+    $dlg = New-ToolkitDialogForm
+    $dlg.Text = 'Task Scheduler'
+    $dlg.Size = New-Object System.Drawing.Size(1180, 720); $dlg.StartPosition = 'CenterParent'; $dlg.MinimizeBox = $false
+    $dlg.MinimumSize = New-Object System.Drawing.Size(1000, 520)
+    $dlg.Font = New-Object System.Drawing.Font('Segoe UI', 9)
+    $bold = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
+    $bar = New-DialogButtonBar -Dialog $dlg -Buttons @(
+        @{ Text = 'Report'; Width = 80; Tip = 'The task, the groups and every server as a page' },
+        @{ Text = 'Help'; Width = 70 },
+        @{ Text = 'Close'; Result = 'Cancel'; Width = 90 })
+    $status = New-Object System.Windows.Forms.Label
+    $status.AutoSize = $false; $status.AutoEllipsis = $true; $status.ForeColor = 'DimGray'
+    $status.Location = New-Object System.Drawing.Point(10, 13); $status.Size = New-Object System.Drawing.Size([Math]::Max(60, $bar.Buttons[0].Left - 20), 20); $status.Anchor = 'Top, Left, Right'
+    $bar.Panel.Controls.Add($status)
+    # the upper bar, in the order of the work and in the colours of the consoles: green saves on this PC, blue asks
+    # the servers, red changes them, coral removes
+    $top = New-Object System.Windows.Forms.Panel
+    $top.Dock = 'Top'; $top.Height = 46
+    $made = @()
+    $x = 10
+    foreach ($spec in @(
+            @{ Text = 'Settings...'; Width = 100; Colour = 'LightGreen'; Tip = 'Where to send, and which events'; Gap = 24 },
+            @{ Text = 'Check'; Width = 80; Colour = 'LightSkyBlue'; Tip = 'Asks the ticked servers how the task stands' },
+            @{ Text = 'Estimate volume'; Width = 130; Colour = 'LightSkyBlue'; Tip = 'What the ticked categories would send in a day' },
+            @{ Text = 'Test connection'; Width = 130; Colour = 'LightSkyBlue'; Tip = 'One connection from each server; nothing is sent'; Gap = 24 },
+            @{ Text = 'Deploy and start'; Width = 130; Colour = 'Tomato'; Tip = 'Puts the task on the ticked servers and starts it' },
+            @{ Text = 'Start'; Width = 70; Colour = 'Tomato'; Tip = 'Enables and starts a task that was stopped' },
+            @{ Text = 'Stop'; Width = 70; Colour = 'Tomato'; Tip = 'Stops and disables the task; its files stay' },
+            @{ Text = 'Remove'; Width = 90; Colour = 'LightCoral'; Tip = 'Unregisters the task and removes its folder' })) {
+        $b = New-Object System.Windows.Forms.Button
+        $b.Text = [string]$spec.Text; $b.Size = New-Object System.Drawing.Size([int]$spec.Width, 30); $b.Location = New-Object System.Drawing.Point($x, 8)
+        Set-ButtonFace -Button $b -Colour ([string]$spec.Colour) -PaleWhenOff
+        if ($script:Gui -and $script:Gui['Tips']) { $script:Gui['Tips'].SetToolTip($b, [string]$spec.Tip) }
+        $top.Controls.Add($b)
+        $made += $b
+        $x += [int]$spec.Width + 8
+        if ($spec.Gap) { $x += [int]$spec.Gap - 8 }   # a wider gap after the settings, and between what asks and what changes
+    }
+    $views = @()
+    foreach ($spec in @(
+            @{ Title = 'TASKS'; Columns = @(@('Task', 190), @('Version', 60), @('Script', 200), @('Signature', 160), @('Sends to', 300), @('Events', 130)); Fill = 4 },
+            @{ Title = 'GROUP FILES'; Columns = @(@('Group', 240), @('Servers', 70), @('In place', 90), @('To act on', 90), @('Failing', 90), @('Not deployed', 100), @('No answer', 90), @('Not checked', 100)); Fill = 0 },
+            @{ Title = 'SERVERS'; Columns = @(@('Server', 250), @('State', 150), @('Detail', 390), @('Deployed', 230), @('Checked', 120)); Fill = 2; Ticks = $true })) {
+        $view = New-Object System.Windows.Forms.ListView
+        $view.View = 'Details'; $view.FullRowSelect = $true; $view.GridLines = $true; $view.HideSelection = $false; $view.MultiSelect = $false; $view.Dock = 'Fill'; $view.ShowItemToolTips = $true
+        foreach ($c in @($spec.Columns)) { [void]$view.Columns.Add([string]$c[0], [int]$c[1]) }
+        $view.Columns[[int]$spec.Fill].Tag = 'fill:200'   # takes the spare width of a wider window (Resize-GridFillColumn, 07-Gui.ps1)
+        $view.Add_Resize({ Resize-GridFillColumn -Grid $this })
+        $head = New-Object System.Windows.Forms.Panel
+        $head.Dock = 'Top'; $head.Height = 30
+        $title = New-Object System.Windows.Forms.Label
+        $title.AutoSize = $true; $title.Text = [string]$spec.Title; $title.Font = $bold; $title.Location = New-Object System.Drawing.Point(4, 9)
+        $head.Controls.Add($title)
+        $holder = New-Object System.Windows.Forms.Panel
+        $holder.Dock = 'Fill'
+        $holder.Controls.Add($view); $holder.Controls.Add($head); $view.BringToFront()
+        $views += @{ View = $view; Panel = $holder; Head = $head }
+    }
+    # the server list: a tick is set on its box only (a double-click opens the server's page), and beside its title
+    # the two buttons for all the ticks and the count
+    $servers = $views[2].View
+    $servers.CheckBoxes = $true
+    Set-GridTickOnBoxOnly -Grid $servers
+    $ticks = @()
+    $x = 86
+    foreach ($spec in @(@{ Text = 'Tick all'; Width = 70 }, @{ Text = 'Untick all'; Width = 80 })) {
+        $b = New-Object System.Windows.Forms.Button
+        $b.Text = [string]$spec.Text; $b.Size = New-Object System.Drawing.Size([int]$spec.Width, 24); $b.Location = New-Object System.Drawing.Point($x, 3)
+        Set-ButtonFace -Button $b -PaleWhenOff
+        $views[2].Head.Controls.Add($b)
+        $ticks += $b
+        $x += [int]$spec.Width + 6
+    }
+    $info = New-Object System.Windows.Forms.Label
+    $info.AutoSize = $true; $info.ForeColor = 'DimGray'; $info.Location = New-Object System.Drawing.Point(($x + 8), 9)
+    $views[2].Head.Controls.Add($info)
+    $views[0].Panel.Dock = 'Top'; $views[0].Panel.Height = 64 + 20 * [math]::Min(4, [math]::Max(1, @(Get-TaskCatalogue).Count))   # the head, the column titles, a row for each task
+    $split = New-Object System.Windows.Forms.SplitContainer
+    $split.Dock = 'Fill'; $split.Orientation = 'Horizontal'; $split.FixedPanel = 'Panel1'
+    $split.Panel1.Controls.Add($views[1].Panel); $split.Panel2.Controls.Add($views[2].Panel)
+    $dlg.Controls.Add($split); $dlg.Controls.Add($views[0].Panel); $dlg.Controls.Add($top)
+    $split.BringToFront()   # the lists fill what the bars and the task list leave
+    # the group files get the height of their rows (eight at most): the servers have the rest
+    try { $split.SplitterDistance = 64 + 20 * [math]::Min(8, [math]::Max(2, @($script:Groups | Where-Object { $_ }).Count)) } catch { }
+    $dlg.CancelButton = $bar.Buttons[2]
+    $state = @{ Form = $dlg; Group = $Group; Verdicts = @{}; HasTarget = $false; Tasks = $views[0].View; Groups = $views[1].View; Servers = $servers; ServersInfo = $info; Status = $status; Hint = ''
+        SettingsButton = $made[0]; Check = $made[1]; Estimate = $made[2]; Test = $made[3]; Deploy = $made[4]; Start = $made[5]; Stop = $made[6]; Remove = $made[7]
+        TickAll = $ticks[0]; UntickAll = $ticks[1]; Report = $bar.Buttons[0]; Help = $bar.Buttons[1]; Close = $bar.Buttons[2]
+        ServerButtons = @($made[1..7]); Buttons = @($made) + @($ticks) + @($bar.Buttons[0..1]); Busy = $false; Filling = $false }
+    $dlg.Tag = $state
+    $dlg.Add_FormClosing({ if ($this.Tag.Busy) { $_.Cancel = $true } })   # a call to the servers finishes first
+    $made[0].Add_Click({ Invoke-TaskSchedulerAction -State $this.FindForm().Tag -Action 'Settings' })
+    $made[1].Add_Click({ Invoke-TaskSchedulerAction -State $this.FindForm().Tag -Action 'Check' })
+    $made[2].Add_Click({ Invoke-TaskSchedulerAction -State $this.FindForm().Tag -Action 'Estimate' })
+    $made[3].Add_Click({ Invoke-TaskSchedulerAction -State $this.FindForm().Tag -Action 'Test' })
+    $made[4].Add_Click({ Invoke-TaskSchedulerAction -State $this.FindForm().Tag -Action 'Deploy' })
+    $made[5].Add_Click({ Invoke-TaskSchedulerAction -State $this.FindForm().Tag -Action 'Start' })
+    $made[6].Add_Click({ Invoke-TaskSchedulerAction -State $this.FindForm().Tag -Action 'Stop' })
+    $made[7].Add_Click({ Invoke-TaskSchedulerAction -State $this.FindForm().Tag -Action 'Remove' })
+    $bar.Buttons[0].Add_Click({ Invoke-TaskSchedulerAction -State $this.FindForm().Tag -Action 'Report' })
+    $bar.Buttons[1].Add_Click({ Invoke-TaskSchedulerAction -State $this.FindForm().Tag -Action 'Help' })
+    $ticks[0].Add_Click({ $st = $this.FindForm().Tag; Set-TaskSchedulerTicks -State $st -Names @($st.Servers.Items | ForEach-Object { [string]$_.Text }) })
+    $ticks[1].Add_Click({ Set-TaskSchedulerTicks -State $this.FindForm().Tag -Names @() })
+    $views[1].View.Add_SelectedIndexChanged({
+        $st = $this.FindForm().Tag
+        if (-not $st -or $st.Filling -or $this.SelectedItems.Count -eq 0) { return }
+        Set-TaskSchedulerGroup -State $st -Name ([string]$this.SelectedItems[0].Text)
+    })
+    $servers.Add_ItemChecked({ $st = $this.FindForm().Tag; if ($st -and -not $st.Filling) { Update-TaskSchedulerButtons -State $st } })
+    $servers.Add_DoubleClick({
+        $st = $this.FindForm().Tag
+        if (-not $st -or $st.Busy -or $this.SelectedItems.Count -eq 0) { return }
+        $name = [string]$this.SelectedItems[0].Text
+        $html = Get-TaskServerPageHtml -Server $name
+        if ($html) { Show-DetailsWindow -Title ('Task Scheduler: ' + $name) -Html $html -Owner $st.Form }
+        else { $st.Status.Text = ('{0} has not been asked yet: tick it and press Check' -f $name) }
+    })
+    Update-TaskSchedulerWindow -State $state
+    return $state
+}
+
+function Get-TaskSchedulerSelection {
+    # The task the buttons act on: the one selected in the task list, else the first.
+    param($State)
+    $all = @(Get-TaskCatalogue)
+    if ($State.Tasks.SelectedItems.Count -gt 0) { $hit = @($all | Where-Object { [string]$_.Id -eq [string]$State.Tasks.SelectedItems[0].Tag })[0]; if ($hit) { return $hit } }
+    return $all[0]
+}
+
+function Update-TaskSchedulerButtons {
+    # The count beside the server list, and which buttons a press makes sense on.  What asks the servers needs a
+    # tick; the connection test and the deployment need a syslog server as well; Start, Stop and Remove need a ticked
+    # server on which the last check found something to start, to stop or to remove (Get-TaskActionServers).  While
+    # the status line has nothing to say of a press, it names the step that is missing: the syslog server, then a tick.
+    param($State)
+    $ticked = @(Get-GridChecked -Grid $State.Servers)
+    $n = $ticked.Count
+    $State.ServersInfo.Text = $(if ([string]$State.Group) { '{0}: {1} shown, {2} ticked' -f $State.Group, $State.Servers.Items.Count, $n } else { 'no group file' })
+    if ($State.Busy) { return }
+    foreach ($b in @($State.Buttons)) { $b.Enabled = $true }
+    $State.Check.Enabled = ($n -gt 0); $State.Estimate.Enabled = ($n -gt 0)
+    $State.Test.Enabled = ($n -gt 0 -and $State.HasTarget); $State.Deploy.Enabled = ($n -gt 0 -and $State.HasTarget)
+    foreach ($name in 'Start', 'Stop', 'Remove') {
+        $fit = @(Get-TaskActionServers -Verdicts $State.Verdicts -Servers $ticked -Action $name)
+        $State[$name].Enabled = ($fit.Count -gt 0)
+    }
+    $State.TickAll.Enabled = ($State.Servers.Items.Count -gt $n); $State.UntickAll.Enabled = ($n -gt 0)
+    $hint = ''
+    if (-not $State.HasTarget) { $hint = 'Name the syslog server first: Settings...' }
+    elseif ($n -eq 0 -and $State.Servers.Items.Count -gt 0) { $hint = 'Tick the servers the task is for.' }
+    if (-not [string]$State.Status.Text -or [string]$State.Status.Text -eq [string]$State.Hint) { $State.Status.Text = $hint; $State.Hint = $hint }
+}
+
+function Set-TaskSchedulerTicks {
+    # Ticks the servers named among those shown and unticks the others (Tick all, Untick all); the buttons follow.
+    param($State, [string[]]$Names = @())
+    $State.Filling = $true; $script:GridProgrammatic = $true
+    try { foreach ($it in $State.Servers.Items) { $it.Checked = ($Names -contains [string]$it.Text) } }
+    finally { $script:GridProgrammatic = $false; $State.Filling = $false }
+    Update-TaskSchedulerButtons -State $State
+}
+
+function Set-TaskSchedulerGroup {
+    # Shows the servers of another group file.  The ticks do not come along: what is ticked is always in view.
+    param($State, [string]$Name)
+    if ([string]$State.Group -eq $Name) { return }
+    $State.Group = $Name
+    $State.Filling = $true
+    try { foreach ($it in $State.Groups.Items) { $it.Selected = ([string]$it.Text -eq $Name) } } finally { $State.Filling = $false }
+    Update-TaskSchedulerServers -State $State -Ticked @()
+}
+
+function Update-TaskSchedulerServers {
+    # The servers of the group file that is shown, each with where the task stands on it by its last check.  One cell
+    # of a row carries the colour: green where the task is in place, yellow where there is something to act on, red
+    # where it fails, grey where the server gave no answer.  -Ticked: the servers that get a tick; without it the
+    # ticks stay as they are.
+    param($State, [string[]]$Ticked)
+    $keep = @(Get-GridChecked -Grid $State.Servers)
+    if ($PSBoundParameters.ContainsKey('Ticked')) { $keep = @($Ticked) }
+    $members = @()
+    $shown = @($script:Groups | Where-Object { $_ -and [string]$_.Name -eq [string]$State.Group })[0]
+    if ($shown) { $members = @($shown.Servers) }
+    $rows = @()
+    if ($members.Count -gt 0) { $rows = @(Get-TaskServerRows -Task (Get-TaskSchedulerSelection -State $State) -Verdicts $State.Verdicts -Servers $members) }
+    $list = $State.Servers
+    $State.Filling = $true; $script:GridProgrammatic = $true
+    $list.BeginUpdate()
+    try {
+        $list.Items.Clear()
+        foreach ($r in $rows) {
+            $it = New-Object System.Windows.Forms.ListViewItem([string]$r.Server)
+            $deployed = ''; if ([string]$r.Deployed) { $deployed = ('{0} by {1}' -f ([string]$r.Deployed -replace '^(\S+ \d\d:\d\d):\d\d$', '$1'), $r.By) }   # to the minute: the page has the second
+            foreach ($value in @([string]$r.State, [string]$r.Detail, $deployed, [string]$r.Checked)) { [void]$it.SubItems.Add($value) }
+            $it.UseItemStyleForSubItems = $false; $it.ToolTipText = [string]$r.Detail
+            switch ([string]$r.Kind) {
+                'ok' { $it.SubItems[1].BackColor = [System.Drawing.Color]::Honeydew }
+                'act' { $it.SubItems[1].BackColor = [System.Drawing.Color]::Khaki }
+                'bad' { $it.SubItems[1].BackColor = [System.Drawing.Color]::MistyRose }
+                'silent' { $it.SubItems[1].BackColor = [System.Drawing.Color]::Gainsboro }
+                '' { $it.SubItems[1].ForeColor = [System.Drawing.Color]::DimGray }
+            }
+            $it.Checked = ($keep -contains [string]$r.Server)
+            [void]$list.Items.Add($it)
+        }
+    } finally { $list.EndUpdate(); $script:GridProgrammatic = $false; $State.Filling = $false }
+    Update-TaskSchedulerButtons -State $State
+}
+
+function Update-TaskSchedulerWindow {
+    # Fills the three lists from the last check of each server.  In the group files the counts carry the colour, never
+    # the whole row: green on the count of servers that have the task in place, yellow on the count to act on, red on
+    # the failing - each where it is above zero.  The group file that is shown and the ticks stay as they are.  A
+    # task row is marked as the selected
+    # one only where there are several: a selected row is drawn without the colours of its cells, and a syslog server
+    # that is not set shows in yellow.
+    param($State)
+    $picked = Get-TaskSchedulerSelection -State $State
+    $all = @(Get-TaskCatalogue)
+    $list = $State.Tasks
+    $list.BeginUpdate()
+    try {
+        $list.Items.Clear()
+        foreach ($entry in $all) {
+            $facts = Get-TaskScript -Task $entry
+            $conf = Get-TaskSettings -TaskId $entry.Id
+            $cats = @(Get-SyslogCategories -Settings $conf)
+            $it = New-Object System.Windows.Forms.ListViewItem([string]$entry.Name)
+            foreach ($value in @([string]$facts.Version, ('tasks\' + [string]$entry.Script), [string]$facts.Signature, (Get-TaskTargetText -Settings $conf), ('{0} of {1} categories' -f @($cats | Where-Object { $_.Ticked }).Count, $cats.Count))) { [void]$it.SubItems.Add($value) }
+            $it.Tag = [string]$entry.Id; $it.ToolTipText = [string]$entry.About
+            $it.UseItemStyleForSubItems = $false
+            if (@($facts.Problems).Count -gt 0) { $it.SubItems[2].BackColor = [System.Drawing.Color]::MistyRose; $it.ToolTipText = (@($facts.Problems) -join '; ') }
+            if (-not [string]$conf.Server) { $it.SubItems[4].BackColor = [System.Drawing.Color]::Khaki }
+            [void]$list.Items.Add($it)
+            if ([string]$entry.Id -eq [string]$picked.Id) { $it.Selected = ($all.Count -gt 1); $State.HasTarget = [bool][string]$conf.Server }
+        }
+    } finally { $list.EndUpdate() }
+    $State.Verdicts = Get-TaskVerdicts -Task $picked
+    $rows = @(Get-TaskGroupRows -Verdicts $State.Verdicts)
+    if (@($rows | Where-Object { [string]$_.Group -eq [string]$State.Group }).Count -eq 0) {
+        $first = @($rows | Where-Object { [int]$_.Servers -gt 0 })[0]
+        if (-not $first) { $first = @($rows)[0] }
+        $State.Group = $(if ($first) { [string]$first.Group } else { '' })
+    }
+    $grp = $State.Groups
+    $State.Filling = $true
+    $grp.BeginUpdate()
+    try {
+        $grp.Items.Clear()
+        foreach ($r in $rows) {
+            $it = New-Object System.Windows.Forms.ListViewItem([string]$r.Group)
+            foreach ($value in @([string]$r.Servers, [string]$r.'In place', [string]$r.'To act on', [string]$r.Failing, [string]$r.'Not deployed', [string]$r.'No answer', [string]$r.'Not checked')) { [void]$it.SubItems.Add($value) }
+            $it.UseItemStyleForSubItems = $false
+            if ([int]$r.'In place' -gt 0) { $it.SubItems[2].BackColor = [System.Drawing.Color]::Honeydew }
+            if ([int]$r.'To act on' -gt 0) { $it.SubItems[3].BackColor = [System.Drawing.Color]::Khaki }
+            if ([int]$r.Failing -gt 0) { $it.SubItems[4].BackColor = [System.Drawing.Color]::MistyRose }
+            [void]$grp.Items.Add($it)
+            if ([string]$r.Group -eq [string]$State.Group) { $it.Selected = $true }
+        }
+    } finally { $grp.EndUpdate(); $State.Filling = $false }
+    Update-TaskSchedulerServers -State $State
+}
+
+function Invoke-TaskSchedulerAction {
+    # One press in the Task Scheduler window, for the servers that are ticked in it at the press: a tick or another
+    # group file chosen while the call runs changes nothing of it.  The buttons wait meanwhile - a call to the
+    # servers keeps the window painted, and a second press must not get into it - then the lists are filled again.
+    # Start, Stop and Remove go only to the ticked servers they apply to by the last check (Get-TaskActionServers);
+    # how many were passed over is said in the window.
+    param($State, [ValidateSet('Check', 'Estimate', 'Test', 'Deploy', 'Start', 'Stop', 'Remove', 'Settings', 'Report', 'Help')][string]$Action)
+    if ($State.Busy) { return }
+    $State.Busy = $true
+    foreach ($b in @($State.Buttons)) { $b.Enabled = $false }
+    $picked = Get-TaskSchedulerSelection -State $State
+    $ticked = @(Get-GridChecked -Grid $State.Servers)
+    $targets = $ticked
+    if ($Action -in 'Start', 'Stop', 'Remove') { $targets = @(Get-TaskActionServers -Verdicts $State.Verdicts -Servers $ticked -Action $Action) }
+    $say = { param([string]$Line) $State.Status.Text = $Line; $State.Status.Refresh() }
+    $control = {
+        param([string]$Mode, [string]$Why)
+        if ($targets.Count -eq 0) { & $say ('{0}: {1} on the ticked servers by their last check' -f $Action, $Why); return }
+        & $say ($Action + ' ...')
+        $said = [string](Invoke-TaskControl -Task $picked -Servers $targets -Mode $Mode)
+        if ($said -and $targets.Count -lt $ticked.Count) { $said += (' - {0} ticked server(s) passed over: {1} there' -f ($ticked.Count - $targets.Count), $Why) }
+        & $say $said
+    }
+    try {
+        switch ($Action) {
+            'Check' { & $say ('Asking {0} server(s) ...' -f $targets.Count); $got = @(Invoke-TaskCheck -Servers $targets); & $say ('Check: {0} of {1} server(s) answered' -f @($got | Where-Object { $_.Reachable }).Count, $targets.Count) }
+            'Estimate' {
+                if (@(Get-SyslogCategories -Settings (Get-TaskSettings -TaskId $picked.Id) | Where-Object { $_.Ticked }).Count -eq 0) { & $say 'No category of events is ticked: Settings...'; break }
+                & $say ('Counting the events of the last 24 hours on {0} server(s) ...' -f $targets.Count)
+                $asked = @(Invoke-TaskProbe -Task $picked -Servers $targets -Mode 'Estimate')
+                & $say ''
+                if ($asked.Count -gt 0) { Show-DetailsWindow -Title 'Estimated volume' -Html (Get-TaskEstimateHtml -Task $picked -Servers $asked) -Owner $State.Form }
+            }
+            'Test' {
+                if (-not [string](Get-TaskSettings -TaskId $picked.Id).Server) { & $say 'Name the syslog server first: Settings...'; break }
+                & $say ('{0} server(s) try a connection to the syslog server ...' -f $targets.Count)
+                $asked = @(Invoke-TaskProbe -Task $picked -Servers $targets -Mode 'TestConnection')
+                & $say ''
+                if ($asked.Count -gt 0) { Show-DetailsWindow -Title 'Connection test' -Html (Get-TaskTestHtml -Task $picked -Servers $asked) -Owner $State.Form }
+            }
+            'Deploy' { & $say 'Deploy and start ...'; & $say (Invoke-TaskDeploy -Task $picked -Servers $targets) }
+            'Start' { & $control 'start' 'no stopped task' }
+            'Stop' { & $control 'stop' 'no task to stop' }
+            'Remove' { & $control 'remove' 'nothing of the task' }
+            'Settings' { if (Show-TaskSettingsDialog -Task $picked -Owner $State.Form) { & $say 'Settings saved. A server gets them with the next deployment.' } }
+            'Report' { $report = Export-TaskReport -Task $picked; if ($report) { & $say ('Report written: ' + [string]$report.Html); Show-ReportDone -Report $report } }
+            'Help' { Show-DetailsWindow -Title 'Help: Task Scheduler' -Html (Get-TaskSchedulerHelpHtml) -Owner $State.Form }
+        }
+    } catch {
+        Write-PatchLog ('Task Scheduler ({0}): {1}' -f $Action, (Get-ShortError $_)) 'ERROR'
+        & $say ('{0} failed: {1}' -f $Action, (Get-ShortError $_))
+    } finally {
+        $State.Busy = $false
+        if (-not $State.Form.IsDisposed) { Update-TaskSchedulerWindow -State $State }
+    }
+}
+
+function Show-TaskSchedulerWindow {
+    # The "Task Scheduler..." button: the window, on the group file the Commands tab shows where it shows one.  The
+    # servers are ticked in the window itself: the ticks of the Commands tab do not count here.
+    $group = ''; try { $group = [string]$script:Gui['CommandGroupCombo'].SelectedItem } catch { }
+    $st = New-TaskSchedulerForm -Group $group
+    try { [void]$st.Form.ShowDialog($script:Gui['Form']) } finally { $st.Form.Dispose() }
+}

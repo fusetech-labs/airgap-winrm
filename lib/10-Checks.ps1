@@ -38,6 +38,9 @@ function New-Check {
         [Parameter(Mandatory = $true)][string]$Title,
         [string[]]$Ism = @(),                                # ISM identifiers, e.g. 'ISM-1621'
         [int]$ML = 0,                                        # Essential Eight maturity level (0 = not an E8 control)
+        [string[]]$E8 = @(),                                 # controls of the Essential Eight the ISM has since rescinded, which the check still
+                                                             # judges (data\essential-eight.psd1).  With -Ism empty the check belongs to the
+                                                             # Essential Eight view of the Security console alone
         [string]$Severity = 'Medium',                        # High / Medium / Low  (High fails are Red regardless of ML)
         [string[]]$Needs = @(),                              # collector names whose results must be present and reachable
         [Parameter(Mandatory = $true)][scriptblock]$Test,    # param($c) -> a verdict object (see Pass / Fail ...)
@@ -51,7 +54,7 @@ function New-Check {
     # check), so it is a hard error: the tool refuses to start until the id is unique again.
     if ($script:Checks | Where-Object { $_.Id -eq $Id }) { throw "Check id $Id is defined twice (data\security-settings.psd1 and/or the console code) - every id must be unique; fix it and start the tool again" }
     $script:Checks += [pscustomobject]@{
-        Id = $Id; Console = $Console; Group = $Group; Title = $Title; Ism = $Ism; ML = $ML; Severity = $Severity
+        Id = $Id; Console = $Console; Group = $Group; Title = $Title; Ism = $Ism; ML = $ML; E8 = $E8; Severity = $Severity
         Needs = $Needs; Test = $Test; Fix = $Fix; Why = $Why; Applies = $Applies; Data = $Data
     }
 }
@@ -98,7 +101,7 @@ function Test-BroadPrincipalSid {
     # Does this identifier stand for nearly everybody?  Everyone, Authenticated Users, Anonymous, INTERACTIVE, NETWORK,
     # BUILTIN\Users and Guests, a domain's Domain Users, Guests and Computers.  By identifier, because a name is translated
     # on a server in another language.  The collectors that run on a server carry the same list themselves (Settings,
-    # Directory, Roles - a script block sent to a server cannot call this function): the five copies are held equal.
+    # Directory, Roles - a script block sent to a server cannot call this function): the four copies are held equal.
     param([string]$Sid)
     return (@('S-1-1-0', 'S-1-5-11', 'S-1-5-7', 'S-1-5-4', 'S-1-5-2', 'S-1-5-32-545', 'S-1-5-32-546') -contains $Sid -or $Sid -match '^S-1-5-21-.+-(513|514|515)$')
 }
@@ -125,7 +128,7 @@ function Invoke-Checks {
     if ($c.Settings -and $c.Settings.Reachable) { $sets += , @($c.Settings.Lines) }
     if ($c.SecurityPolicy -and $c.SecurityPolicy.Reachable) { $sets += , @($c.SecurityPolicy.Lines) }
     if ($c.Directory -and $c.Directory.Reachable) { $sets += , @($c.Directory.Lines) }   # the "AD." keys of a domain controller (48-Directory.ps1)
-    if ($c.Roles -and $c.Roles.Reachable) { $sets += , @($c.Roles.Lines) }               # the "SQL." and "CA." keys of a server's roles (49-ServerRoles.ps1)
+    if ($c.Roles -and $c.Roles.Reachable) { $sets += , @($c.Roles.Lines) }               # the "SQL.", "CA." and "DNS." keys of a server's roles (49-ServerRoles.ps1)
     if ($sets.Count -gt 0) { $c.S = ConvertTo-SettingsTable -LineSets $sets }
     $class = Get-ServerAttribute -Name $Server -Key 'class'   # "; class: ..." on the server's line, else the group's "# class:"
     # The Security console can also mark groups as internet-facing in its profile.
@@ -187,7 +190,7 @@ function Invoke-Checks {
         if ($items.Count -gt 0) { if ($summary) { $evidence = $summary + ': ' + ($items -join '; ') } else { $evidence = ($items -join '; ') } }
         $row = [pscustomobject]@{
             Server = $Server; Id = $chk.Id; Console = $chk.Console; Group = $chk.Group; Title = $chk.Title
-            Ism = ($chk.Ism -join ' '); ML = $chk.ML; Severity = $chk.Severity
+            Ism = ($chk.Ism -join ' '); ML = $chk.ML; E8 = ($chk.E8 -join ' '); Severity = $chk.Severity
             Verdict = $verdict; Light = (Get-LightForVerdict $verdict); Evidence = $evidence; Summary = $summary; Items = $items; Fix = $chk.Fix; Why = $chk.Why; Note = ''
         }
         if ($Resolve) { $row = & $Resolve $row }
@@ -197,33 +200,56 @@ function Invoke-Checks {
 }
 
 function Clear-CheckRowCache {
-    # Forget cached check rows: for -Servers only (a collector just stored their results), else all of them (a profile,
-    # tailoring, data-file or group change).  The software verdicts are not touched: Get-SoftwareRows keeps its own stamp.
-    param([string[]]$Servers)
+    # Forget cached check rows: for -Servers only (a collector just stored their results), for one -Console (what
+    # changed feeds the checks of that console alone: an SOE standard the Health checks, the profile and the tailoring
+    # the Security checks), else all of them (a data-file or group change).  The Health rows are kept under
+    # "Health|<server>"; every other key belongs to the Security console.  The software verdicts are not touched:
+    # Get-SoftwareRows keeps its own stamp.
+    param([string[]]$Servers, [string]$Console = '')
+    if ($Console) {
+        if (-not $script:CheckRowCache) { $script:CheckRowCache = @{}; return }
+        $health = ($Console -eq 'Health')
+        foreach ($key in @($script:CheckRowCache.Keys)) { if (([string]$key).StartsWith('Health|') -eq $health) { $script:CheckRowCache.Remove($key) } }
+        return
+    }
     if (-not $Servers -or -not $script:CheckRowCache) { $script:CheckRowCache = @{}; return }
     $drop = @{}; foreach ($s in $Servers) { if ($s) { $drop[$s.ToLower()] = $true } }
     foreach ($key in @($script:CheckRowCache.Keys)) { $srv = ($key -split '\|', 2)[1]; if ($srv -and $drop.ContainsKey($srv.ToLower())) { $script:CheckRowCache.Remove($key) } }
 }
 
 function Test-ToolFilesChanged {
-    # Once per repaint: has any data\*.psd1, soe\*.json or security\*.json changed (a Notepad edit) since the last look?
-    # Then the cached verdicts are stale.  One directory listing per folder, not one stat per check row.
-    $parts = @()
-    foreach ($pair in @(@($script:Config.DataFolder, '*.psd1'), @($script:Config.SoeFolder, '*.json'), @($script:Config.SecurityFolder, '*.json'))) {
-        if (-not $pair[0] -or -not (Test-Path -LiteralPath $pair[0])) { continue }
-        foreach ($f in @(Get-ChildItem -LiteralPath $pair[0] -Filter $pair[1] -File -ErrorAction SilentlyContinue)) { $parts += '{0}={1}' -f $f.Name, $f.LastWriteTimeUtc.Ticks }
+    # Once per repaint: has any data\*.psd1, soe\*.json or security\*.json changed (a Notepad edit), or the update
+    # ratings in the patches folder (a new month carried across), since the last look?
+    # Then cached verdicts are stale, and $script:ToolFilesChanged says whose: 'Health' (an SOE standard - only the
+    # Health checks read one), 'Security' (the profile, the tailoring, the record of a discovery - only the Security
+    # checks read them) or 'All' (a data file, the update ratings, or more than one of these).
+    # One directory listing per folder, not one stat per check row.
+    $parts = @{ All = @(); Health = @(); Security = @() }
+    foreach ($set in @(@('All', $script:Config.DataFolder, '*.psd1'), @('Health', $script:Config.SoeFolder, '*.json'), @('Security', $script:Config.SecurityFolder, '*.json'))) {
+        if (-not $set[1] -or -not (Test-Path -LiteralPath $set[1])) { continue }
+        foreach ($f in @(Get-ChildItem -LiteralPath $set[1] -Filter $set[2] -File -ErrorAction SilentlyContinue)) {
+            if ($f.Name -eq 'essentials-ratings.json') { continue }   # the assessor's ratings (44-Security-Essentials.ps1): no verdict depends on them
+            $parts[$set[0]] += '{0}={1}' -f $f.Name, $f.LastWriteTimeUtc.Ticks
+        }
     }
-    $stamp = ($parts | Sort-Object) -join '|'
-    $changed = ($null -ne $script:ToolFilesStamp -and $stamp -ne $script:ToolFilesStamp)
+    # what the Download Toolkit carried across about the updates (04-Patches.ps1): the patch checks read it
+    $ratings = Get-UpdateRatingsPath
+    if (Test-Path -LiteralPath $ratings) { $parts.All += 'update-ratings.json={0}' -f (Get-Item -LiteralPath $ratings).LastWriteTimeUtc.Ticks }
+    $stamp = @{}
+    foreach ($k in 'All', 'Health', 'Security') { $stamp[$k] = (@($parts[$k]) | Sort-Object) -join '|' }
+    $whose = @()
+    if ($script:ToolFilesStamp -is [hashtable]) { foreach ($k in 'All', 'Health', 'Security') { if ([string]$script:ToolFilesStamp[$k] -ne [string]$stamp[$k]) { $whose += $k } } }
     $script:ToolFilesStamp = $stamp
-    return $changed
+    $script:ToolFilesChanged = ''
+    if ($whose.Count -eq 1) { $script:ToolFilesChanged = [string]$whose[0] } elseif ($whose.Count -gt 1) { $script:ToolFilesChanged = 'All' }
+    return ($whose.Count -gt 0)
 }
 
 function Get-CheckRows {
     # Invoke-Checks with a cache: the grids, the details windows and the reports all ask for the same rows,
-    # and a console repaints after every action.  The cache is cleared whenever a collector stores new
-    # results (Invoke-Collector) and whenever the Security profile or tailoring changes - the only things a
-    # verdict depends on.
+    # and a console repaints after every action.  The cache is cleared whenever what a verdict depends on
+    # changes: new collector results (Invoke-Collector), the Security profile or tailoring, an SOE standard,
+    # a data file, the group files, the settings (Clear-CheckRowCache).
     param([Parameter(Mandatory = $true)][string]$Console, [Parameter(Mandatory = $true)][string]$Server, [scriptblock]$Resolve)
     if (-not $script:CheckRowCache) { $script:CheckRowCache = @{} }
     $key = "$Console|$Server"
@@ -288,8 +314,9 @@ function Save-ToolJson {
 }
 
 function ConvertTo-VersionObject {
-    # The first numeric group of a version text as a [version]: '10' -> 10.0, 'v2.1' -> 2.1, '24.08' -> 24.8,
-    # '1.2.3.4.5' -> 1.2.3.4, '10.7.2 (x64)' -> 10.7.2.  $null when there is nothing numeric to compare.
+    # The first numeric group of a version text as a [version] of four parts: '10' -> 10.0.0.0, 'v2.1' -> 2.1.0.0,
+    # '24.08' -> 24.8.0.0, '1.2.3.4.5' -> 1.2.3.4, '10.7.2 (x64)' -> 10.7.2.0.  $null when there is nothing numeric
+    # to compare.
     param([string]$Text)
     $m = [regex]::Match([string]$Text, '\d+(\.\d+)*')
     if (-not $m.Success) { return $null }
@@ -300,7 +327,7 @@ function ConvertTo-VersionObject {
 
 function Compare-VersionRule {
     # Compares an actual version string with a rule such as '>= 10.7.0', '= 24.08', '< 5', or '' (any).
-    # Returns 'Compliant', 'Below', 'Above', 'Different' or 'Unknown'.
+    # Returns 'Compliant', 'Below', 'Above' or 'Unknown'.
     param([string]$Actual, [string]$Rule)
     if (-not $Rule) { return 'Compliant' }
     if (-not $Actual) { return 'Unknown' }
@@ -334,12 +361,17 @@ function Import-ToolData {
     param([Parameter(Mandatory = $true)][string]$Name)
     $path = Join-Path $script:Config.DataFolder $Name
     if (-not $script:DataCache) { $script:DataCache = @{} }
+    if (-not $script:DataRead) { $script:DataRead = @{} }
     $hit = $script:DataCache[$path]
     $now = [datetime]::UtcNow
     if ($hit -and ($now - $hit.Seen).TotalSeconds -lt 2) { return $hit.Data }
+    # A catalogue that reads differently from the last time (benign list, agents ...) changes verdicts: the kept check
+    # rows go.  One that is read for the first time changes nothing that is kept - no row can have been made from it.
+    $noteRead = { param([string]$Mark) if ($script:DataRead.ContainsKey($Name) -and [string]$script:DataRead[$Name] -ne $Mark) { Clear-CheckRowCache }; $script:DataRead[$Name] = $Mark }
     if (-not (Test-Path -LiteralPath $path)) {
         if (-not $hit -or $hit.Stamp -ne 'missing') { Write-PatchLog "Data file missing: $path" 'WARN' }
         $script:DataCache[$path] = @{ Stamp = 'missing'; Data = $null; Seen = $now }
+        & $noteRead ($path + '|missing')
         return $null
     }
     $item = Get-Item -LiteralPath $path
@@ -350,11 +382,12 @@ function Import-ToolData {
         if ($item.Length -le 100KB) { try { $data = Import-PowerShellDataFile -LiteralPath $path } catch { $data = $null } }
         if ($null -eq $data) { $data = Import-DataFileSafely -Path $path }
         $script:DataCache[$path] = @{ Stamp = $stamp; Data = $data; Seen = $now }
-        Clear-CheckRowCache    # a changed catalogue (benign list, agents ...) changes verdicts
+        & $noteRead ($path + '|' + $stamp)
         return $data
     } catch {
         Write-PatchLog "Data file unreadable: $path - $(Get-ShortError $_)" 'ERROR'
         $script:DataCache[$path] = @{ Stamp = $stamp; Data = $null; Seen = $now }   # logged once per file version
+        & $noteRead ($path + '|' + $stamp + '|unreadable')
         return $null
     }
 }

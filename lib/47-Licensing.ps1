@@ -18,8 +18,8 @@
 #  same as a page; four Security checks (SEC-LIC-01..04) light the Security grid.  Nothing changes on any server.
 # ---------------------------------------------------------------------
 #  REVIEW RECORD  -  47-Licensing.ps1
-#  New 2026-11-06 (owner's ask: licensing where it can be obtained - RDS, KMS, the models: core and VM counts, KMS
-#  or direct - reported with the software checks, with totals).  The counting rules are Microsoft's published ones
+#  New 2026-11-06: licensing where a server can say it - RD Licensing, KMS, the models (core and VM counts, KMS or
+#  direct) - reported with the software checks, with totals.  The counting rules are Microsoft's published ones
 #  for the current products; the agreement decides (Software Assurance, subscriptions, SPLA): verify with the
 #  reseller before buying or reconciling.
 #  ---------------------------------------------------------------------
@@ -81,7 +81,7 @@ $script:RemoteLicensingScript = {
         }
     } catch { $errors += 'activation: ' + $_.Exception.Message }
     # 3. the roles that matter (Win32_ServerFeature: every Windows Server, no module needed); the exact names - the RSAT
-    #    tools ("Remote Desktop Licensing Diagnoser") are not the role (seen on the dev PC)
+    #    tools ("Remote Desktop Licensing Diagnoser") are not the role
     $roles = @()
     try {
         foreach ($f in @(Get-CimInstance -ClassName Win32_ServerFeature -ErrorAction Stop)) {
@@ -284,7 +284,7 @@ function Get-SqlEditionRows {
 }
 
 function Get-LicensingHardwareText {
-    # 'physical, 2 sockets x 10 cores (20)' or 'VM, 4 vCPU' from the collector's hardware lines
+    # 'physical, 2 socket(s) x 10 cores (20)' or 'VM, 4 vCPU' from the collector's hardware lines
     param($Hardware)
     $sockets = ConvertTo-LicenceNumber ([string]$Hardware['Sockets']); $cores = ConvertTo-LicenceNumber ([string]$Hardware['Cores'])
     if ($null -eq $cores) { return '' }
@@ -405,7 +405,7 @@ $script:LicensingRules = @(
 )
 # under a models table: where the rules are, and the caveat
 $script:LicensingRulesNote = 'Needed follows the rules under "Licensing counting rules" (every physical core, the per-processor and per-server minimums, the VMs each edition permits). The agreement decides: verify with the reseller before buying or reconciling.'
-# the sources, for the report and the page - Microsoft's own, not reachable from an air-gapped network (owner's ask 2026-11-06)
+# the sources, for the report and the page - Microsoft's own, not reachable from an air-gapped network
 $script:LicensingReferences = @(
     'Windows Server licensing (FAQ, core licensing, virtual machines, CALs): https://www.microsoft.com/licensing/product-licensing/windows-server',
     'Windows Server licensing guide: https://aka.ms/WindowsServerLicensingGuide',
@@ -428,7 +428,7 @@ $script:LicensingReferences = @(
 function Get-LicensingModelRows {
     # One row per licensable product per server: the licensing model that applies and the count it is driven by - what a
     # licence reconciliation needs beside the activation state.  Figures are what the server shows; the rules are in
-    # $script:LicensingRulesNote.
+    # $script:LicensingRules.
     param([string[]]$Servers)
     $rows = @()
     foreach ($name in @(Get-UniqueNames @($Servers))) {
@@ -553,7 +553,8 @@ function Get-LicensingTotals {
     $rows += [pscustomobject]@{ Item = 'Physical servers'; Count = $physical.Count; Detail = (Format-NameList $physical) }
     $rows += [pscustomobject]@{ Item = 'Virtual machines'; Count = $virtualOnes.Count; Detail = (Format-NameList $virtualOnes) }
     $rows += [pscustomobject]@{ Item = 'Hyper-V hosts'; Count = $hvHosts.Count; Detail = ((Format-NameList $hvHosts) + $(if ($hvHosts.Count -gt 0) { ' - ' + $vmTotal + ' VMs in all' } else { '' })) }
-    # the core licences the models call for, summed by product over the physical servers (a VM's count is its own option)
+    # the core licences the models call for, summed by product: Windows Server over the physical servers (a VM's count
+    # is its own option), SQL Server over every server
     $needBy = [ordered]@{}
     foreach ($m in @(Get-LicensingModelRows -Servers $names)) {
         if ([string]$m.Needed -match '^(\d+) core licences') { if (-not $needBy.Contains($m.Product)) { $needBy[$m.Product] = @{ Count = 0; Servers = @() } }; $needBy[$m.Product].Count += [int]$Matches[1]; $needBy[$m.Product].Servers += $m.Server }
@@ -576,7 +577,7 @@ function Get-LicensingTotals {
 }
 
 function Get-LicensingDetailSections {
-    # The sections of a server's licensing page, and the short one the Security audit page carries
+    # The sections of a server's licensing page (Get-LicensingDetailsHtml); -Short: the one its Security page carries
     param([string]$Server, [switch]$Short)
     $r = Get-CollectorResult -Name 'Licensing' -Server $Server
     if (-not $r) { return @(@{ Heading = 'Licensing'; Lines = @(); Note = 'not collected yet - press Check software (or AUDIT): the Licensing collector runs with it' }) }
@@ -609,7 +610,7 @@ function Get-LicensingDetailSections {
 }
 
 function Get-LicensingDetailsHtml {
-    # One server's licences in full: the page behind a double-click, and the Licensing window's server links
+    # One server's licences in full, as a details page
     param([string]$Server)
     $row = @(Get-LicensingRows -Servers @($Server))[0]
     $facts = @(@('Edition', $row.Edition), @('Hardware', $row.Hardware), @('Activation', $row.Activation), @('Channel', $row.Channel), @('KMS host', $row.'KMS host'), @('Roles', $row.Roles), @('SQL Server', $row.'SQL Server'), @('Exchange', $row.Exchange))
@@ -627,7 +628,7 @@ function Get-LicensingReportHtml {
     $sections = @(
         @{ Heading = 'Licensing models (per server and product)'; Rows = @(Get-LicensingModelRows -Servers $names); Columns = $script:LicensingModelColumns; Note = $script:LicensingRulesNote },
         @{ Heading = 'Totals of the servers shown'; Rows = @(Get-LicensingTotals -Servers $names); Columns = @('Item', 'Count', 'Detail') },
-        @{ Heading = 'Servers'; Rows = $rows; Columns = $script:LicensingColumns; Note = 'Activation: the state of the Windows licence (then Office). Double-click a server on the Software grid, or open its page from the O/S Patching grid, for its licences in full.' },
+        @{ Heading = 'Servers'; Rows = $rows; Columns = $script:LicensingColumns; Note = 'Activation: the state of the Windows licence (then Office). A server''s page on the Security tab has its activation, KMS, CAL and RD Session Host facts.' },
         @{ Heading = $script:LicensingRulesHeading; Groups = $script:LicensingRules },
         @{ Heading = 'References (Microsoft; not reachable from an air-gapped network)'; Lines = @($script:LicensingReferences) }
     )

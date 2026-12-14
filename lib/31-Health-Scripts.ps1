@@ -10,7 +10,7 @@
 #  with PowerShell's own parser, never run: its functions, what it does (web requests, Active Directory, SQL, mail,
 #  files, services, remoting ...), the scripts it calls, and what should be looked at (a password in clear, an
 #  encoded command, code downloaded and run, a folder every user can write to, a task's script that is missing).
-#  The walk is bounded (owner's concern 2026-11-06: slow or stalling searches): an explicit stack instead of
+#  The walk is bounded (a search must not stall or run without end): an explicit stack instead of
 #  recursion, every folder read in its own try (no access = one line in the report, the walk carries on),
 #  junctions and symbolic links never followed, Windows / Program Files / AppData and the like skipped by rule, each
 #  script analysed as it is found, and a time budget per server (ScriptSearchSeconds) after which the result says
@@ -19,10 +19,9 @@
 #  state\servers\ like every collector's.
 # ---------------------------------------------------------------------
 #  REVIEW RECORD  -  31-Health-Scripts.ps1
-#  New 2026-11-06 (owner's ask: a Health button that finds the PowerShell scripts and scheduled tasks on the ticked
-#  servers and reports their functions and operations; the example it replaces searched a whole drive with
-#  Get-ChildItem -Recurse and regexes).  The walk is bounded (a try per folder, no reparse points, skip rules, a time
-#  budget), the scripts are parsed and never run, a password's line is named and never its value.
+#  New 2026-11-06: a Health button that finds the PowerShell scripts and scheduled tasks on the ticked servers and
+#  reports their functions and operations.  The walk is bounded (a try per folder, no reparse points, skip rules, a
+#  time budget), the scripts are parsed and never run, a password's line is named and never its value.
 #  ---------------------------------------------------------------------
 #  HUMAN REVIEW  (fill in by hand and keep it in the file)
 #  Reviewer   : __________cf____________________   Date : _____8-11-26_________
@@ -440,9 +439,10 @@ $script:ScriptTaskWidths = @{ Server = '7%'; 'Scheduled task' = '14%'; State = '
 $script:ScriptFileWidths = @{ Server = '6%'; Name = '10%'; Folder = '12%'; 'Size KB' = '50px'; Modified = '112px'; Signed = '84px'; Purpose = '12%'; Functions = '12%'; Operations = '9%'; Calls = '7%'; Flags = '8%'; Tasks = '6%'; Note = '6%' }
 
 function Get-ScriptsFlagLight {
-    # The row colour a flag earns: red = look at it now, amber = worth a look, nothing = plain.  A script's folder being
-    # writable by every user is a note on its own (a data drive's default rights make it common - 431 of 491 scripts on
-    # one PC); it colours a row only through the task that runs the script from there (the task's own flag).
+    # The row colour a flag earns: red = look at it now, amber = worth a look, grey = a script that could not be read
+    # or analysed (its Note), nothing = plain.  A script's folder being writable by every user is a note on its own (a
+    # data drive's default rights make it common - 431 of 491 scripts on one PC); it colours a row only through the
+    # task that runs the script from there (the task's own flag).
     param([string]$Flags, [string]$Note = '')
     $rest = @(($Flags -split ';\s*') | Where-Object { $_ -and $_ -notmatch '^folder writable by' })
     if (($rest -join '; ') -match 'password in clear|downloads and runs|downloads or decodes|decoded code|elevated run from a folder') { return 'Red' }
@@ -525,7 +525,7 @@ function Get-ScriptsScanNote {
 function Export-ScriptsReport {
     # reports\Scripts-<date>.html + CSV: the scan per server, every task, every script, the folders not read.  A script
     # file named in a task's Scripts cell or a script's Calls cell is a link that filters the page by that file name
-    # (owner's ask 2026-11-09: no copying a name into the filter box); a server's Health page has no filter box, so none there.
+    # (no copying of a name into the filter box); a server's Health page has no filter box, so none there.
     param([string[]]$Servers)
     $names = @(Get-UniqueNames @($Servers))
     $summary = @(Get-ScriptsSummaryRows -Servers $names)

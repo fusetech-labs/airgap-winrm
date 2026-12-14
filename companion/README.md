@@ -10,16 +10,23 @@ the folders the WinRM toolkit reads. Carry the library across; the WinRM toolkit
   newest there is, or a pinned one).
 * **Software installed offline**, each from its vendor's own source and checked against the SHA256 the vendor
   publishes: Microsoft Edge, PuTTY, WinSCP, Wireshark, Notepad++ and Firefox ESR. OpenSSH for Windows is in the list
-  but not ticked: the supported OpenSSH is the one inside Windows Server.
+  but not ticked: the supported OpenSSH is the one inside Windows Server. 7-Zip is in the list but not ticked: its
+  installers carry no signature, so the SHA256 of its author's release list is the only check.
 * **Splunk Universal Forwarder** from a link a person gives: the version is the Splunk administrator's decision, so
   the tool reads no Splunk page; it fetches the pasted link and checks it against Splunk's checksum file.
+* **SQL Server Management Studio 22**, its installer only (in the list, not ticked): from version 21 on Management
+  Studio has no installer file that holds the product. The tool reads the newest release from Microsoft's channel
+  list, fetches Microsoft's small installer and checks its signature; building the offline folder with it stays a
+  person's step (*Management Studio* below).
 * **Any product with a fixed download link or a vendor index page**, described in `data\products.psd1`.
 
 Every file is checked before it is kept: the size the source announced, the hash the source publishes (the catalogue's
 SHA1 and, where it gives one, its SHA256; a vendor's SHA256), the Authenticode signature by the product's own signer, and
-a SHA256 of its own recorded in `library-manifest.json` and `CHECKSUMS.txt` together with what was compared. Only the
-newest file of each product, build and .NET line stays. The same window, colours and habits as the WinRM toolkit;
-PowerShell 5.1 and WinForms, no modules, no agents.
+a SHA256 of its own recorded in `library-manifest.json` and `CHECKSUMS.txt` together with what was compared. A product
+whose vendor signs none of its files is marked `Unsigned` in `data\products.psd1` (7-Zip): its file is kept without a
+signature only when the SHA256 its source publishes matches. Only the newest file of each product, build and .NET
+line stays. The same window, colours and habits as the WinRM toolkit; PowerShell 5.1 and WinForms, no modules, no
+agents.
 
 Not every internet-side PC lets a PowerShell tool run. For a PC where application control holds PowerShell in
 ConstrainedLanguage mode, or where scripts are blocked altogether, this folder also holds the **simple companion**:
@@ -77,6 +84,7 @@ in this folder is executed from a download; the files are only hashed, their sig
 | `lib\04-Web.ps1` | The only file that talks to the internet: pages, form posts, the streamed download with progress and a stop button. |
 | `lib\05-Sources.ps1` | The adapters: the Update Catalog, the VMware package site, a fixed link, an index page. |
 | `lib\06-Library.ps1` | The library: manifest, verification, pruning, the rows of the grid, the unattended run. |
+| `lib\08-Ratings.ps1` | What Microsoft says of each Windows cumulative update (critical, exploited), read from its Security Update Guide and written to `patches\update-ratings.json`. |
 | `lib\10-Task.ps1` | The scheduled task: register, watch, run now. |
 | `lib\20-...70-*.ps1` | The consoles: Library, Products, Schedule, Settings, About. |
 | `data\products.psd1` | The products: where each comes from, who must have signed it, and whether it is fetched when the site has not ticked otherwise. Values only. |
@@ -88,7 +96,8 @@ in this folder is executed from a download; the files are only hashed, their sig
 
 In the library folder: `patches\Windows\`, `patches\DotNet\`, `software\<Folder>\` (the WinRM toolkit's layout),
 `library-manifest.json` (every file the tool recorded: product, version, hashes, signer, source, date) and `CHECKSUMS.txt`
-(`sha256  path` per file, for `Get-FileHash` or `certutil -hashfile` on the other side). The window and the scheduled
+(`sha256  path` per file, for `Get-FileHash` or `certutil -hashfile` on the other side); in `patches\`,
+`update-ratings.json` (what Microsoft says of each Windows cumulative update, see below). The window and the scheduled
 task may run at the same time: one of them at a time writes the manifest (`library-manifest.json.lock` exists only
 for that moment).
 
@@ -105,6 +114,21 @@ for that moment).
   itself must all agree, and so must the SHA256 the catalogue gives for the files of its newer delivery service (Server
   2025). Every page of a search is read, and a page read that fails for a moment (no answer in time, HTTP 5xx, the
   catalogue's own "error number 8DDD0010" page) is tried again as often as a download is.
+* **What Microsoft says of the update** (`patches\update-ratings.json`): how long a security update may wait depends on
+  whether the vendor rates a vulnerability it fixes as critical, and whether one is reported as exploited. That is
+  published on the internet side only, so a run of *Check and download* reads it: Microsoft's Security Update Guide has
+  a document per month, and each cumulative update the catalogue lists for the month is looked up in it by its KB
+  number - how many vulnerabilities it fixes, how many of them are rated Critical for a Windows Server product of
+  that build, how many are reported as exploited (with their CVE numbers). The entry also holds the build number the
+  update brings and the day the catalogue says it was released. The first time, the two months before the newest are
+  added the same way; entries stay for thirteen months. The file crosses with the update files, and the WinRM toolkit
+  reads it from its `patches\` folder: its Security console then judges the oldest update a server lacks by what the
+  vendor says of it. A month's document is about 20 MB; it is fetched again only when Microsoft has changed it (a
+  small list says so). A cumulative update the document does not name - the guide names an update only with a
+  vulnerability it fixes - gets no entry and is noted as *not listed*. A row's details page shows the table of its
+  build. *Read what Microsoft says of the month's Windows updates* on the Settings tab switches the step off; then
+  `api.msrc.microsoft.com` is never asked. When the guide does not answer, the run fails and says so, and the update
+  files are not affected.
 * **Server 2025**: the catalogue lists two files for the month's update, the update itself and the checkpoint cumulative
   update it builds on (KB5043080). Both are fetched; the checkpoint once, and it stays beside every later monthly update,
   because DISM needs it there on a server that has not had it.
@@ -124,15 +148,32 @@ for that moment).
   the newest wins; a checksum page, when the vendor has one, gives the SHA256 the download must have. The page may be
   HTML, a checksum list or a JSON answer (GitHub's release list). Where the page names only the version, `FileUrl` is
   the link as a template (Firefox ESR); where the link sits on a page of the file's own and carries a short-lived
-  token, `FilePage` names that page and it is read again just before the download (WinSCP).
+  token, `FilePage` names that page and it is read again just before the download (WinSCP). Where the link's file
+  name is the same for every version, `FileName` is the name the file is kept under, with the version in it
+  (Management Studio's `vs_SSMS.exe`).
 * **Microsoft Edge** (`Source = 'edge'`): Microsoft's list for administrators names the newest Stable release for
   Windows, its MSI and its SHA256.
 * **A link given by hand** (`Source = 'manual'`): the operator pastes the installer link on the Products tab; the
   tool checks its shape, fetches it and compares it with the vendor's checksum file beside it (`{url}.sha256`).
 
-The software entries and what each vendor publishes are in `data\products.psd1` and `SOURCES.md`. Two rules matter:
-Wireshark's folder also holds development releases, so only even minor numbers are taken; and Npcap is listed but
-switched off, because its free licence allows five systems and no silent install.
+The software entries and what each vendor publishes are in `data\products.psd1` and `SOURCES.md`. Three rules matter:
+Wireshark's folder also holds development releases, so only even minor numbers are taken; Npcap is listed but
+switched off, because its free licence allows five systems and no silent install; and 7-Zip is listed but not
+ticked, because its installers are not signed. Its entry is marked `Unsigned`: the file is kept on the SHA256 of the
+author's release list alone and deleted when none is published, the Signers column and the file's row say *not
+signed*, and the WinRM toolkit installs it only from a package registered with the tick *Allow it unsigned*.
+
+**Management Studio** is a case of its own. From version 21 on it has no installer file that holds the product:
+Microsoft's `vs_SSMS.exe` (6 MB) starts the Visual Studio Installer, which fetches the packages. The entry, not
+ticked, reads Microsoft's channel list for version 22, which names the newest release, and fetches that small
+installer from the link of Microsoft's install page. It is checked by its size and its signature (Microsoft
+publishes no hash for it) and kept as `vs_SSMS-<version>.exe`. The tool never runs it. For servers without internet
+a person runs a copy of it under Microsoft's name for it, on a PC with internet:
+`vs_SSMS.exe --layout <folder> --lang en-US` builds or refreshes a folder Microsoft calls a *layout*, and
+Microsoft's page asks for administrator permissions for that step. The folder is what is carried across and
+installed from; Microsoft's steps are at `https://learn.microsoft.com/en-us/ssms/install/create-offline`. A
+*Download* verdict on the row says a new release is out and the layout is due. The WinRM toolkit has no package for
+Management Studio; `SOURCES.md`, section 8, has what was read.
 
 The verdicts: **Current** (green) the newest appropriate file is in the library and its hash still matches; **Download**
 (amber) the source has a newer or missing file; **Unverified** (amber) a file of that name is in the library but a
@@ -239,7 +280,7 @@ deployed, where the next version is published, whether the file that was downloa
   names no month, so it lists every release of the product with the newest first and never comes back empty (a
   month without a release - .NET Framework has such months - would).
 * **Latest at the source, and the Status column.** *Check sources* reads the newest version where the vendor lets a
-  page read its list - WinSCP, Wireshark, Notepad++, OpenSSH, Firefox ESR; the same addresses and patterns as
+  page read its list - WinSCP, Wireshark, Notepad++, OpenSSH, Firefox ESR, 7-Zip; the same addresses and patterns as
   `data\products.psd1`. The Update Catalog, Microsoft Edge, PuTTY, VMware Tools and the others do not let a page read
   them: there the newest version is typed in from the link. The *Status* column compares it with the *Deployed*
   column: *Up to date* (green), or *Update* when the source has a newer one.
@@ -248,9 +289,12 @@ deployed, where the next version is published, whether the file that was downloa
   4.8.1"*) and one that names two versions (*"3.5, 4.8 and 4.8.1"*), which holds the files of both. The first is the
   one to take.
 * **SQL Server** has a row for each version (2016 to 2025) and one for Management Studio; the Download Toolkit does
-  not fetch these. The catalogue lists a version's Cumulative Updates and its Security Updates together: the
-  Cumulative Update, or the Security Update of the branch the servers are on (*CU* where a cumulative update has
-  been installed, *GDR* where only security updates have).
+  not fetch the SQL Server updates. The catalogue lists a version's Cumulative Updates and its Security Updates
+  together: the Cumulative Update, or the Security Update of the branch the servers are on (*CU* where a cumulative
+  update has been installed, *GDR* where only security updates have). Management Studio from version 21 on has no
+  installer file that holds the product: Microsoft's `vs_SSMS.exe` builds a folder (a *layout*) on a PC with
+  internet, and that folder is what is carried across. The row's *Offline layout* link opens Microsoft's steps
+  (*Management Studio* above; `SOURCES.md`, section 8).
 * **A check of the downloaded file.** *Check a file* (or the file dropped on its row) reads the version of the file
   and says what the file is next to the deployed version: *Deployed* (green), *Newer*, *Older*. The version comes
   from the file name, and from inside the file as its Properties show it (*In the file*): the ProductVersion of an
@@ -262,12 +306,13 @@ deployed, where the next version is published, whether the file that was downloa
 * **The file's hash against the source.** The page works out the file's SHA256 and SHA1. An Update Catalog file
   carries the catalogue's SHA1 in its name, and the page compares the two by itself. For the other files, *Read from
   the source* asks the vendor's own list for the SHA256 where a page may read it (WinSCP, Wireshark, Notepad++,
-  OpenSSH), and *Published hashes* opens the vendor's list for the rest (PuTTY, Firefox ESR, Microsoft Edge, Splunk).
-  Such a list holds many hashes, and the page does the searching: Ctrl+A and Ctrl+C on the list, then *Search the
-  copied list* (or the list pasted into the box, or its file dropped on the box or the row). The page looks for the
-  file's own SHA256 in it and says what the list names beside it: the file, and its version where the list gives one
-  (Microsoft's Edge list does). A hash that does not match, or a list without it, makes the row *Mismatch* (red).
-  *Save CHECKSUMS.txt* writes the SHA256 of every file checked, to carry across with the files.
+  OpenSSH, 7-Zip), and *Published hashes* opens the vendor's list for the rest (PuTTY, Firefox ESR, Microsoft Edge,
+  Splunk). Such a list holds many hashes, and the page does the searching: Ctrl+A and Ctrl+C on the list, then
+  *Search the copied list* (or the list pasted into the box, or its file dropped on the box or the row). The page
+  looks for the file's own SHA256 in it and says what the list names beside it: the file, and its version where the
+  list gives one (Microsoft's Edge list does). A hash that does not match, or a list without it, makes the row
+  *Mismatch* (red). *Save CHECKSUMS.txt* writes the SHA256 of every file checked, to carry across with the files.
+  7-Zip's installers carry no signature, and its row says so: for them the published SHA256 is the only check.
 
 What the page does not do: find the newest Windows, .NET or SQL Server update by itself, download, read a file's
 Authenticode signature (open the file's Properties, *Digital Signatures*: the row names who the signer must be),
@@ -277,7 +322,8 @@ keep the library or run on a schedule. Those stay with the Download Toolkit on a
 
 Windows PowerShell 5.1 with .NET Framework 4.x in FullLanguage mode; internet access, direct or through the system
 proxy, to `catalog.update.microsoft.com`, `catalog.s.download.windowsupdate.com`,
-`catalog.sf.dl.delivery.mp.microsoft.com` (the Server 2025 files), `packages.vmware.com` and each vendor link in
+`catalog.sf.dl.delivery.mp.microsoft.com` (the Server 2025 files), `api.msrc.microsoft.com` (the Security Update
+Guide, unless the update ratings are switched off), `packages.vmware.com` and each vendor link in
 `data\products.psd1`; the right to write the library folder. TLS 1.2 is used for every connection.
 
 The hosts of the software entries, for a proxy or firewall allow-list:
@@ -287,10 +333,11 @@ The hosts of the software entries, for a proxy or firewall allow-list:
 | Microsoft Edge | `edgeupdates.microsoft.com`, `msedge.sf.dl.delivery.mp.microsoft.com` |
 | PuTTY | `www.chiark.greenend.org.uk` (the team's page), `the.earth.li` (the download host that page links) |
 | WinSCP | `winscp.net`, `cdn.winscp.net` |
-| Notepad++, OpenSSH (when ticked) | `api.github.com`, `github.com`, `release-assets.githubusercontent.com` |
+| Notepad++, OpenSSH and 7-Zip (when ticked) | `api.github.com`, `github.com`, `release-assets.githubusercontent.com` |
 | Wireshark | `www.wireshark.org` |
 | Firefox ESR | `product-details.mozilla.org`, `archive.mozilla.org` |
 | Splunk Universal Forwarder | `download.splunk.com` (the link given by hand and its `.sha256`) |
+| SQL Server Management Studio (when ticked) | `aka.ms`, `download.visualstudio.microsoft.com` |
 
 ## Licence
 

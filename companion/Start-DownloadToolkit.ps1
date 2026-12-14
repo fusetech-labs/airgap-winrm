@@ -71,7 +71,7 @@ if ($script:StartedFromText) {
 #    Started as a file, each is loaded as a file and the execution policy checks it.  Started from text, each is read
 #    and run as text, as the launcher itself was: the same files, the same list, the same order.
 $script:LibFiles = @('01-Config.ps1', '02-Logging.ps1', '03-Products.ps1', '04-Web.ps1', '05-Sources.ps1', '06-Library.ps1',
-                     '07-Gui.ps1', '09-Reports.ps1', '10-Task.ps1', '12-Settings.ps1',
+                     '07-Gui.ps1', '08-Ratings.ps1', '09-Reports.ps1', '10-Task.ps1', '12-Settings.ps1',
                      '20-Console-Library.ps1', '30-Console-Products.ps1', '40-Console-Schedule.ps1', '60-Console-Settings.ps1', '70-Console-About.ps1')
 $libFolder = Join-Path $script:RootFolder 'lib'
 if (-not (Test-Path -LiteralPath $libFolder)) { throw "Cannot find the 'lib' folder next to Start-DownloadToolkit.ps1 ('$script:RootFolder'). Copy the whole tool folder." }

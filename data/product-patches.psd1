@@ -7,9 +7,20 @@
     #    .NET      the LCU article's ".NET Framework updates" section
     #    SQL       learn.microsoft.com/sql/.../latest-updates-for-microsoft-sql-server
     #    Exchange  learn.microsoft.com/exchange/new-features/build-numbers-and-release-dates
-    #  The Security console's patch-timeframe check (ISM-1694 and ISM-1695)
-    #  uses the Windows entries: days between "Released" and today, compared
-    #  with what the server has installed.  Empty or missing = "no reference".
+    #  The Security console's patch-timeframe checks (SEC-PAT-01 to -05)
+    #  use the Windows entries: the time between "Released" and today, compared
+    #  with what the server has installed.  Empty or missing = no update is
+    #  known for the build.  Where the Download Toolkit's file
+    #  patches\update-ratings.json has come across, the checks read its updates
+    #  as well - every cumulative update of a build, with what the vendor says
+    #  of each; an update both name is taken from that file.
+    #  A Windows entry may also carry what the vendor says of the update:
+    #    Critical  = $true / $false   it fixes a vulnerability the vendor rates critical
+    #    Exploited = $true / $false   the vendor reports one of them as exploited
+    #    Rated     = 'yyyy-MM-dd'     the day that was read (optional)
+    #  With both words SEC-PAT-03 judges the shorter timeframes the ISM sets
+    #  for a critical or exploited vulnerability; without them it says the
+    #  rating is not known.
     # =================================================================
     AsOf = '2026-09-09'
 
@@ -36,6 +47,9 @@
         @{ Build = 20348; Name = 'Server 2022';    EndOfSupport = '2031-10-14' }
         @{ Build = 26100; Name = 'Server 2025';    EndOfSupport = '2034-10-10' }
     )
+
+    # The four tables below (DotNet, DotNetRuntime, Sql, Exchange) are a place to note the levels you want the
+    # fleet on.  No console reads them: the checks read Windows, WindowsHistory and WindowsSupport.
 
     # .NET Framework: the release number the newest cumulative update reports is not in the registry,
     # so the tool compares the installed .NET line only; the KB for the month comes from patches\DotNet.

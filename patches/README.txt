@@ -3,6 +3,17 @@ itself; for the other products it reports the installed level so you can see wha
 
 The "Where do I get patches?" button in the tool has the full, current text; this file is the short version.
 
+The two companion tools in companion\ find, fetch and check these files on the PC that has internet: the Airgap
+Download Toolkit (companion\Start-DownloadToolkit.ps1) where PowerShell scripts may run, the simple companion
+(companion\simple\Simple-Companion.html, one page in a browser) where they are blocked. companion\README.md is
+the manual of both. What follows is the way by hand.
+
+The Download Toolkit also writes update-ratings.json beside the Windows and DotNet folders of its library: what
+Microsoft says of each Windows cumulative update - the build number it brings, how many vulnerabilities it fixes,
+how many of them are rated critical or reported as exploited. Carry it across with the update files and put it
+in this folder (patches\update-ratings.json): the patch timeframe checks of the Security console read it. It is
+not an update file and gets no column in the grid.
+
 WHERE TO FIND MICROSOFT PATCHES  (on a machine that has internet, then copy the files over)
 
 A. WINDOWS SERVER CUMULATIVE UPDATE (LCU) - the monthly patch
@@ -17,6 +28,7 @@ A. WINDOWS SERVER CUMULATIVE UPDATE (LCU) - the monthly patch
       Server 2019 and 2016 are listed by name. Click Download, save the .msu, KEEP THE FILE NAME, e.g.
          windows10.0-kb5122882-x64_8a1b2c3d.msu   ->   KB5122882
    3. The servicing stack update (SSU) is bundled inside the LCU for 2019/2022/2025 - one file is enough.
+      Server 2016 still gets its SSU as a file of its own: the LCU article names it. Download it too.
 
 B. .NET FRAMEWORK CUMULATIVE UPDATE - separate KB, same day as the LCU
    Catalog search: ".NET Framework" "Windows Server 2022" (or the KB from the history page; the LCU article lists
@@ -42,7 +54,8 @@ F. OTHER MICROSOFT COMPONENTS
    Defender platform/engine updates: catalog search "KB4052623" (platform) - normally delivered with definitions.
    Visual C++ runtimes, SQL ODBC/OLE DB drivers, Edge: vendor pages; the grid reports installed versions.
 
-G. DRIVERS AND FIRMWARE: from the hardware or hypervisor vendor (VMware Tools from the vSphere release).
+G. DRIVERS AND FIRMWARE: from the hardware or hypervisor vendor. VMware Tools and other third-party software: the
+   Software tab, button "Where do I get software?".
 
 SANITY CHECKS BEFORE YOU START
    * File name starts with windows10.0-kb... for Server 2016/2019/2022 (windows11.0-kb... = Server 2025); the

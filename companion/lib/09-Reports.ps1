@@ -6,8 +6,9 @@
 #  The WinRM toolkit's page style: a banner in the console colour, a
 #  facts bar, tables whose rows are coloured by their Light, inline CSS
 #  only (every page opens offline), the favicon drawn at start-up.
-#  Export-ConsoleReport writes reports\<Console>-<stamp>.html and a CSV
-#  beside it; New-DetailsHtml builds the details and Help pages.
+#  Export-ConsoleReport writes reports\<Console>-<stamp>.html and one
+#  CSV per section beside it; New-DetailsHtml builds the details and
+#  Help pages.
 # =====================================================================
 
 $script:NonAsciiRegex = New-Object System.Text.RegularExpressions.Regex ('[^\x00-\x7F]', [System.Text.RegularExpressions.RegexOptions]::Compiled)
@@ -261,7 +262,7 @@ function Export-LibraryReport {
     if ($null -eq $Rows) { $Rows = @(Get-LibraryRows) }
     if (-not $Title) { $Title = 'Update library' }
     $files = @(Get-LibraryFileRows)
-    $summary = @(foreach ($v in @('Current', 'Download', 'Held', 'Check failed', 'Download failed', 'Changed', 'Not checked', 'Not set up', 'Off')) { $n = @($Rows | Where-Object { $_.Verdict -eq $v }).Count; if ($n -gt 0) { [pscustomobject]@{ Verdict = $v; Rows = $n } } })
+    $summary = @(foreach ($v in @('Current', 'Download', 'Unverified', 'Held', 'Stale', 'Check failed', 'Download failed', 'Changed', 'Not checked', 'Not set up', 'By hand', 'Off')) { $n = @($Rows | Where-Object { $_.Verdict -eq $v }).Count; if ($n -gt 0) { [pscustomobject]@{ Verdict = $v; Rows = $n } } })
     return (Export-ConsoleReport -Console 'Library' -Title $Title -Summary $summary -SummaryColumns @('Verdict', 'Rows') -Notes $Notes -Sections @(
         @{ Name = 'Products'; Rows = $Rows; Columns = @('Light', 'Product', 'For', 'In library', 'Latest found', 'Verdict', 'Verified', 'Size', 'Published', 'Source', 'Checked', 'Reason') },
         @{ Name = 'Library files'; Rows = $files; Columns = @('Light', 'File', 'Folder', 'Product', 'For', 'KB / version', 'Size', 'State', 'Signer', 'Downloaded', 'SHA256') }))

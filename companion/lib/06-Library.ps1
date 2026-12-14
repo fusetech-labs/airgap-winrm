@@ -203,7 +203,9 @@ function Get-FileFacts {
 function Test-DownloadedFile {
     # Every check a downloaded file must pass; throws naming the first that fails.  Returns the facts, with Checks = what
     # was compared with what the SOURCE published (the manifest and the log keep it, so a reader sees how far the file
-    # was proven: "size; SHA1 and SHA256 published by the source; signed by Microsoft Corporation").
+    # was proven: "size; SHA1 and SHA256 published by the source; signed by Microsoft Corporation").  A product marked
+    # Unsigned (its vendor signs nothing) passes without a signature only on a published SHA256 that matched, and says
+    # so: "SHA256 published by the source; not signed by its vendor".
     param([string]$Path, $Candidate, $Product)
     $facts = Get-FileFacts -Path $Path -Product $Product
     $checks = @()
@@ -216,10 +218,20 @@ function Test-DownloadedFile {
     }
     if ($Candidate.Sha256) { if ($facts.Sha256 -ne $Candidate.Sha256) { throw ("SHA256 {0} is not the published {1}" -f $facts.Sha256, $Candidate.Sha256) }; $hashes += 'SHA256' }
     if ($hashes.Count -gt 0) { $checks += (($hashes -join ' and ') + ' published by the source') } else { $checks += 'no hash published by the source' }
+    # the vendor does not sign this product: the SHA256 it publishes is the only proof, so one must have matched - with
+    # the signature rule on or off
+    $hashOnly = [bool]$Product.Unsigned
+    if ($hashOnly -and $hashes -notcontains 'SHA256') { throw 'the source published no SHA256, the only proof of a product its vendor does not sign (Unsigned in data\products.psd1)' }
     if ($script:Config.RequireValidSignature) {
-        if ($facts.Signature -ne 'Valid') { throw ("the Authenticode signature is {0} (the WinRM toolkit refuses it too)" -f $facts.Signature) }
-        if (-not (Test-SignerAllowed -Subject $facts.Signer -Signers $Product.Signers)) { throw ("signed by '{0}', not by {1} (Signers in data\products.psd1)" -f (Get-SignerOrg $facts.Signer), ($Product.Signers -join ' / ')) }
-        $checks += ('signed by ' + (Get-SignerOrg $facts.Signer))
+        if ($hashOnly -and $facts.Signature -eq 'NotSigned') { $checks += 'not signed by its vendor' }
+        else {
+            # a file that carries a signature must carry a valid one, whatever the product says of its vendor
+            if ($facts.Signature -ne 'Valid') { throw ("the Authenticode signature is {0} (the WinRM toolkit refuses it too)" -f $facts.Signature) }
+            if (@($Product.Signers).Count -gt 0 -or -not $hashOnly) {
+                if (-not (Test-SignerAllowed -Subject $facts.Signer -Signers $Product.Signers)) { throw ("signed by '{0}', not by {1} (Signers in data\products.psd1)" -f (Get-SignerOrg $facts.Signer), ($Product.Signers -join ' / ')) }
+            }
+            $checks += ('signed by ' + (Get-SignerOrg $facts.Signer))
+        }
     } else { $checks += ('signature not required (' + $facts.Signature + ')') }
     $facts.Checks = ($checks -join '; ')
     return $facts
@@ -228,8 +240,8 @@ function Test-DownloadedFile {
 function Get-PruneSlot {
     # Which older files a new one replaces: those of the same product, target AND slot.  The slot is the candidate's own
     # (a Server 2025 checkpoint: 'prerequisite-KB5043080') or else its .NET lines ('4.8', '4.8.1'), so the ndp48 and the
-    # ndp481 rollup of one build live side by side - each download used to delete the other - and the monthly update
-    # never removes the checkpoint it needs.  $Item: a candidate or a manifest entry.
+    # ndp481 rollup of one build live side by side, and the monthly update never removes the checkpoint it needs.
+    # $Item: a candidate or a manifest entry.
     param($Item)
     $slot = ''; $lines = @()
     if ($Item -is [System.Collections.IDictionary]) { if ($Item.Contains('Slot')) { $slot = [string]$Item['Slot'] }; if ($Item.Contains('Lines')) { $lines = @($Item['Lines']) } }
@@ -243,8 +255,9 @@ function Get-PruneSlot {
 # ---------------------------------------------------------------------
 function Get-LibraryFiles {
     # Every file in the library folders the products use, joined with the manifest: a file the manifest knows with the
-    # same size and date is "Verified" (or "Checked" after a re-hash); one it knows that changed is "Changed"; one it does
-    # not know was "placed by hand".  -Refresh re-reads the folders (the cache is keyed on the listing).
+    # same size and date is "Verified" ("Verified (checked <date>)" after a re-hash); one it knows that changed is
+    # "CHANGED since it was verified"; one it does not know is "placed by hand".  The folders are listed at every call
+    # and the rows kept while the listing and the manifest stay the same: -Refresh builds them again all the same.
     param([switch]$Refresh)
     $products = @(Get-Products)
     $folders = [ordered]@{}
@@ -269,7 +282,7 @@ function Get-LibraryFiles {
         }
         $rows += [pscustomobject]@{ File = $i.Name; Path = $i.FullName; RelPath = $rel; Folder = (Split-Path -Path $rel -Parent); Product = $(if ($e -and $e.Product) { [string]$e.Product } elseif ($product) { $product.Id } else { '' }); ProductName = $(if ($product) { $product.Name } else { '' })
             Target = $(if ($e) { [string]$e.Target } else { '' }); For = $(if ($e) { [string]$e.For } else { '' }); KB = $(if ($e) { [string]$e.KB } elseif ($i.Name -match '(?i)-(kb\d+)-') { $Matches[1].ToUpper() } else { '' }); Version = $(if ($e) { [string]$e.Version } elseif ($product) { Get-FileVersionText -Path $i.FullName -Product $product } else { '' })
-            Lines = $(if ($e) { @($e.Lines) } else { @() }); Size = (Format-ByteSize $i.Length); SizeBytes = [int64]$i.Length; Sha256 = $(if ($e) { [string]$e.Sha256 } else { '' }); Signer = $(if ($e) { Get-SignerOrg ([string]$e.Signer) } else { '' })
+            Lines = $(if ($e) { @($e.Lines) } else { @() }); Size = (Format-ByteSize $i.Length); SizeBytes = [int64]$i.Length; Sha256 = $(if ($e) { [string]$e.Sha256 } else { '' }); Signer = $(if (-not $e) { '' } elseif ([string]$e.Signature -eq 'NotSigned') { 'not signed' } else { Get-SignerOrg ([string]$e.Signer) })
             Source = $(if ($e) { [string]$e.Url } else { '' }); Published = $(if ($e) { [string]$e.Published } else { '' }); Downloaded = $(if ($e) { [string]$e.Downloaded } else { $i.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss') }); RemoteStamp = $(if ($e) { [string]$e.RemoteStamp } else { '' })
             State = $state; Light = $light; Entry = $e; ReleaseNotes = '' }
         $rows[-1].ReleaseNotes = Get-FileReleaseNotesUrl -Product $product -Entry $e -Kb $rows[-1].KB -Version $rows[-1].Version
@@ -631,6 +644,12 @@ function Invoke-LibraryRun {
             if ($res.Success) { $downloaded += (Split-Path -Path $res.Path -Leaf) } else { $failed += ('{0} for {1}: {2}' -f $r.Product, $r.For, $res.Message) }
         }
     }
+    # what the vendor says of the month's Windows updates, written beside them for the WinRM toolkit (08-Ratings.ps1)
+    $ratings = $null
+    if (-not $NoDownload) {
+        try { $ratings = Update-UpdateRatings -Only $only }
+        catch { $failed += ('Update ratings: {0} - the files are not affected; the Settings tab can switch the ratings off' -f (Get-ShortError $_)); Write-PatchLog ("update ratings: FAILED - {0}" -f (Get-ShortError $_)) 'ERROR' }
+    }
     if ($script:Config.VerifyEveryStart -or $Unattended) { foreach ($p in @(Test-LibraryIntegrity)) { $failed += $p } }
     $rows = @(Get-LibraryRows)   # after the downloads AND the verification: the counts and the report show what they found
     # a monthly product for which only an older month was found: the library cannot be called up to date, and the run says so
@@ -640,12 +659,16 @@ function Invoke-LibraryRun {
     $outcome = 'OK'; if ($failed.Count -gt 0) { $outcome = 'FAILED' }
     $parts = @(('{0} downloaded' -f $downloaded.Count))
     if ($placed.Count -gt 0) { $parts += ('{0} placed by hand and verified' -f $placed.Count) }
-    $parts += ('{0} failed' -f $failed.Count), ('{0} current' -f $current), ('{0} held' -f $held), ('{0} file(s) in the library' -f @(Get-LibraryFiles).Count), ('{0:N0} s' -f $sw.Elapsed.TotalSeconds)
+    $parts += ('{0} failed' -f $failed.Count), ('{0} current' -f $current), ('{0} held' -f $held), ('{0} file(s) in the library' -f @(Get-LibraryFiles).Count)
+    if ($ratings -and $ratings.State -in 'Written', 'Current') { $parts += ('ratings of {0} update(s)' -f $ratings.Updates) }
+    $parts += ('{0:N0} s' -f $sw.Elapsed.TotalSeconds)
     $summary = $parts -join ', '
+    $notes = @(('Outcome: {0} - {1}' -f $outcome, $summary))
+    if ($ratings -and $ratings.Text) { $notes += ($ratings.Text.Substring(0, 1).ToUpper() + $ratings.Text.Substring(1)) }
     $report = $null
-    try { $report = Export-LibraryReport -Rows $rows -Title ('Library run {0}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm')) -Notes @(('Outcome: {0} - {1}' -f $outcome, $summary)) } catch { Write-PatchLog ("the run report could not be written: {0}" -f (Get-ShortError $_)) 'WARN' }
+    try { $report = Export-LibraryReport -Rows $rows -Title ('Library run {0}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm')) -Notes $notes } catch { Write-PatchLog ("the run report could not be written: {0}" -f (Get-ShortError $_)) 'WARN' }
     $doc = [ordered]@{ Tool = ('{0} {1}' -f $script:Config.ToolName, $script:Config.ToolVersion); When = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'); By = (Get-OperatorIdentity); Unattended = [bool]$Unattended; Outcome = $outcome; Summary = $summary
-        Downloaded = @($downloaded); Placed = @($placed); Failed = @($failed); Current = $current; Held = $held; Environment = (Get-EnvironmentText); Library = $script:Config.LibraryFolder; Report = $(if ($report) { $report.Html } else { '' }); Log = (Get-PatchLogPath) }
+        Downloaded = @($downloaded); Placed = @($placed); Failed = @($failed); Current = $current; Held = $held; Environment = (Get-EnvironmentText); Library = $script:Config.LibraryFolder; Ratings = $(if ($ratings) { [string]$ratings.Text } else { '' }); Report = $(if ($report) { $report.Html } else { '' }); Log = (Get-PatchLogPath) }
     try {
         $path = $script:Config.LastRunFile; $folder = Split-Path -Path $path -Parent
         if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder -Force | Out-Null }

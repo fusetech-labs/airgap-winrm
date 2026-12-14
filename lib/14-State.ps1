@@ -34,6 +34,8 @@
 #  server listed by its address has a file of its own; CR21-11 the file is written under a name of this window's own
 #  and moved into place, tried again while another window reads it; CR21-12 two windows that wrote one file in the
 #  same moment end with both results in it.
+#  Review of the comments before release, 2026-12-15 (CR40, see CODE-REVIEW.md).  Changed here: CR40-04 a copy for a
+#  server leaves out the record of Find hosts (security\asset-discovery.json).
 #  ---------------------------------------------------------------------
 #  HUMAN REVIEW  (fill in by hand and keep it in the file)
 #  Reviewer   : ______________cf________________   Date : _____8-11-26_________
@@ -46,8 +48,8 @@
 #  The file per server
 # ---------------------------------------------------------------------
 function Get-StateFolder {
-    # Where the results files live: state\servers\ under the root folder, or the results folder a spoke or a
-    # self-check was given (the hub's share), or what the Settings tab's folder line says.
+    # Where the results files live: state\servers\ under the root folder (StateFolder, lib\01-Config.ps1), or the
+    # results folder a spoke or a self-check was given (the hub's share).
     return [string]$script:Config.StateFolder
 }
 
@@ -60,8 +62,10 @@ function Get-StateFilePath {
 }
 
 function Get-PersistedCollectors {
-    # Every collector's table is kept except a command's answer (the Commands console shows the last answer of a session only)
-    return @($script:Results.Keys | Where-Object { $_ -ne 'Command' } | Sort-Object)
+    # Every collector's table is kept except a command's answer (the Commands console shows the last answer of a session only),
+    # the people logged on to a server about to restart (06-Install.ps1: read for that reboot, of no use afterwards) and the
+    # names a server's DNS gave Find hosts (94-Networks-Hosts.ps1: of that search)
+    return @($script:Results.Keys | Where-Object { $_ -notin 'Command', 'LoggedOn', 'HostNames' } | Sort-Object)
 }
 
 function Set-ResultFailure {
@@ -201,7 +205,7 @@ function Save-DirtyStates {
 
 function Remove-ServerResults {
     # The "Clear saved data (ticked)" button: every collector's result for the servers goes from the table, their results files
-    # go from state\servers\, and the consoles show them as not checked until the next check (owner's ask, 2026-11-06).  The
+    # go from state\servers\, and the consoles show them as not checked until the next check.  The
     # servers themselves are not touched.  Returns @{ Servers; Files }.
     param([string[]]$Servers)
     $names = @(Get-UniqueNames @($Servers)); $files = 0
@@ -384,8 +388,7 @@ function Import-ServerStates {
         }
     }
     if ($anyTaken) {
-        Clear-CheckRowCache
-        if (Get-Command -Name 'Clear-SecurityRowCache' -ErrorAction SilentlyContinue) { Clear-SecurityRowCache }
+        Clear-CheckRowCache -Servers @($out.Names)   # the rows of the servers whose results came in; every other server's still hold
         $script:SoftwareRowCache = $null
     }
     if ($out.Unlisted.Count -gt 0 -and -not $Quiet) { Write-PatchLog ("{0} results file(s) name a server no group file lists ({1}) - kept, shown once a group names it" -f $out.Unlisted.Count, (@($out.Unlisted | Select-Object -First 8) -join ', ')) 'WARN' }
@@ -482,8 +485,8 @@ function Get-LastCheckedTip {
 }
 
 function Get-ConsoleCollectors {
-    # The collectors a console's rows and checks rely on, beyond what every check button gathers (Status and Inventory come
-    # with every button, so they can never be the gap).  A row is complete only when each has a result for the server.
+    # The collectors a console's rows and checks rely on.  A row is complete only when each has a result for the
+    # server.
     # Probes is left out (there is no result at all when no SOE standard has a registry or file item); Analysis, Impact and
     # Command are asked for by hand.
     param([string]$Console)
@@ -492,6 +495,7 @@ function Get-ConsoleCollectors {
         'Software' { return @('Status', 'Inventory', 'SoftwareState') }
         'Health'   { return @('Health', 'Agents', 'Settings', 'Gpo') }
         'Security' { return @('Settings', 'SecurityPolicy') }
+        'Networks' { return @('Network') }
     }
     return @()
 }
@@ -538,8 +542,9 @@ function Get-SelfCheckSteps {
         @{ Name = 'SecurityPolicy'; Run = { param($n) Get-ServerSecurityPolicy -ComputerName $n } }
         @{ Name = 'Gpo';            Run = { param($n) Get-ServerGpo -ComputerName $n } }
         @{ Name = 'Licensing';      Run = { param($n) Get-ServerLicensing -ComputerName $n } }
-        @{ Name = 'Roles';          Run = { param($n) Get-ServerRoles -ComputerName $n } }       # SQL Server and Certificate Services, where the server has them (49-ServerRoles.ps1)
+        @{ Name = 'Roles';          Run = { param($n) Get-ServerRoles -ComputerName $n } }       # SQL Server, Certificate Services and DNS Server, where the server has them (49-ServerRoles.ps1)
         @{ Name = 'Directory';      Run = { param($n) Get-ServerDirectory -ComputerName $n } }   # a domain controller: itself and, on the PDC emulator, its domain (48-Directory.ps1); after Settings, which says what this computer is
+        @{ Name = 'Network';        Run = { param($n) Get-ServerNetwork -ComputerName $n } }     # addresses, routes, listening ports, connections and firewall rules (91-Networks-Reading.ps1)
     )
 }
 
@@ -605,8 +610,9 @@ function New-SelfCheckPackage {
         '#  it there as an administrator:',
         '#      powershell.exe -ExecutionPolicy Bypass -File .\Run-SelfCheck.ps1',
         '#  It runs every check of the toolkit on the computer it is on - status, inventory, software state, health, agents,',
-        '#  settings, configuration points, security policy, Group Policy, licensing and, on a domain controller, the',
-        '#  directory (dcdiag, replication, the domain''s accounts and groups) - over no network, and writes ONE results file,',
+        '#  settings, configuration points, security policy, Group Policy, licensing, the server''s roles, the network',
+        '#  reading and, on a domain controller, the directory (dcdiag, replication, the domain''s accounts and groups) -',
+        '#  over no network, and writes ONE results file,',
         '#  <computer name>.xml, into the results folder below.  The hub shows that file in every console after',
         '#  "Import results" (O/S Patching tab), or at its next Reload when the results folder is the hub''s own',
         '#  state\servers share.  INSTRUCTIONS.txt beside this file has the steps and a scheduled-task line.',
@@ -669,7 +675,8 @@ function Get-ToolkitUncPath {
 function Get-ServerCopyItems {
     # What a copy for a server carries, as paths under the root folder: the scripts, the catalogues, the SOE and security
     # standards, the pictures of the Code Tour, the manuals and licence - never the patches, the installers, the group
-    # files (host names), the results, logs, reports, change records or signing requests: the copy makes its own, and
+    # files (host names), the record of Find hosts (security\asset-discovery.json: host names too, and it speaks for
+    # this folder only), the results, logs, reports, change records or signing requests: the copy makes its own, and
     # the server reads patches\ and software\ from the hub folder.  This toolkit's settings file goes in separately.
     return @{
         Files   = @('Start-WinRMToolkit.ps1', 'Sign-Toolkit.ps1', 'README.txt', 'README.md', 'MANUAL.md', 'LICENSE', 'COMMERCIAL.md', 'SECURITY.md', 'CHANGELOG.md', 'settings\README.txt')
@@ -680,8 +687,8 @@ function Get-ServerCopyItems {
 function Get-ServerCopiesFolder { return (Join-Path $script:RootFolder 'state\server-copies') }
 
 function Get-ServerCopyFolderName {
-    # The folder a copy for one server lives in: <server as typed, lower case, file-safe>-local-winrm (owner's naming,
-    # 2026-11-06); "server-local-winrm" when no server is named
+    # The folder a copy for one server lives in: <server as typed, lower case, file-safe>-local-winrm;
+    # "server-local-winrm" when no server is named
     param([string]$Server)
     $leaf = (([string]$Server).Trim().ToLower() -replace '[^a-z0-9\.\-_]', '_')
     if (-not $leaf) { $leaf = 'server' }
@@ -726,7 +733,7 @@ function New-ServerCopy {
     foreach ($d in $items.Folders) {
         $top = Join-Path $root $d
         if (-not (Test-Path -LiteralPath $top -PathType Container)) { continue }
-        foreach ($f in @(Get-ChildItem -LiteralPath $top -Recurse -File -Force | Where-Object { $_.Name -notlike '*.part' -and $_.Name -ne 'Thumbs.db' -and $_.Name -ne 'desktop.ini' })) {
+        foreach ($f in @(Get-ChildItem -LiteralPath $top -Recurse -File -Force | Where-Object { $_.Name -notlike '*.part' -and $_.Name -ne 'Thumbs.db' -and $_.Name -ne 'desktop.ini' -and -not ($d -eq 'security' -and $_.Name -eq 'asset-discovery.json') })) {
             $relatives.Add($f.FullName.Substring($root.Length).TrimStart('\'))
         }
     }
@@ -880,7 +887,7 @@ function Set-SpokeFolders {
 function Show-SpokeSetupDialog {
     # Asked at every spoke start (the saved answers offered): the hub folder and the results folder.  @{ HubFolder;
     # ResultsFolder } on OK, $null on Cancel.  OK is refused with the reason while a folder does not fit.  The rows are
-    # placed from the labels' measured heights (display scaling), the texts kept short (owner's ask, 2026-11-06).
+    # placed from the labels' measured heights (display scaling), the texts kept short.
     param([string]$HubFolder = '', [string]$ResultsFolder = '')
     Add-Type -AssemblyName System.Windows.Forms
     Add-Type -AssemblyName System.Drawing
@@ -928,8 +935,9 @@ function Show-SpokeSetupDialog {
 }
 
 function Initialize-SpokeMode {
-    # Start-WinRMToolkit.ps1 -Spoke: this computer is the only server; the hub folder and the results folder come from the
-    # command line, else the dialog (with the saved answers offered), else - without a prompt - settings\spoke.json alone.
+    # Start-WinRMToolkit.ps1 -Spoke: this computer is the only server.  The dialog asks for the hub folder and the
+    # results folder at every start, offering the command line's values, else the saved ones (settings\spoke.json);
+    # with -NoPrompt those are used without asking.
     # $false when the operator cancelled.
     param([string]$HubFolder = '', [string]$ResultsFolder = '', [switch]$NoPrompt)
     $script:SpokeMode = $true

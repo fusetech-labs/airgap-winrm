@@ -4,7 +4,8 @@
 #  SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # ---------------------------------------------------------------------
 #  Version 2 layout:
-#    [ tabs: O/S Patching | Software | Health | Security | Commands | Code Tour | Settings | About ]  (painted in the console colour)
+#    [ tabs: O/S Patching | Software | Health | Security | Networks | Shared Links | Commands | Code Tour |
+#            Settings | About ]  (painted in the console colour)
 #    [ the selected console: banner, toolbar, grids, buttons                  ]
 #    [ shared log (bottom of the window, visible from every console)          ]
 #    [ status bar + patch-o-meter ]
@@ -13,8 +14,9 @@
 #  banner/toolbar builders, the details window and the Code Tour tab.
 #  Each console lives in its own file (20-Console-Patching.ps1, 30-Console-
 #  Health.ps1, 40-Console-Security.ps1, 50-Console-Software.ps1, 60-Console-
-#  Settings.ps1, 70-Console-About.ps1, 80-Console-Commands.ps1) and exposes
-#  New-<Name>Console -Tabs.
+#  Settings.ps1, 70-Console-About.ps1, 80-Console-Commands.ps1, 90-Console-
+#  Networks.ps1, 95-Console-SharedLinks.ps1) and exposes New-<Name>Console
+#  -Tabs.
 #  Nothing in this file talks to a server.
 # =====================================================================
 
@@ -24,6 +26,8 @@
 #  Version 1 review (see CODE-REVIEW.md): R-02, R-12, R-28, R-30, R-32, R-01 rule.
 #  Version 2: reduced to the shell; the Patching console moved to 20-Console-Patching.ps1
 #  unchanged in behaviour; grid/banner/toolbar helpers and the generic details window added.
+#  Full code review of version 2.5, 2026-12-14 (CR36, see CODE-REVIEW.md).  Changed here: CR36-07 a
+#  read-only action started inside another leaves what the outer one said of its repaint (Invoke-GuiAction).
 #  ---------------------------------------------------------------------
 #  HUMAN REVIEW  (fill in by hand and keep it in the file)
 #  Reviewer   : ________cf______________________   Date : __30-10-2026____________
@@ -57,13 +61,24 @@ function Set-ButtonFace {
     # own (grey when none is asked for), with a one-pixel edge in a darker shade of that colour.  A button left to the
     # Windows theme can draw as bare text and read as a label (operator screenshots 2026-10-23 for the consoles; the
     # Software library window 2026-11-19 for the pop-ups, which had been left out).
-    param($Button, [string]$Colour = '')
+    # -PaleWhenOff, for a window whose buttons wait for something (a tick, a state): a flat button that cannot be
+    # pressed keeps its colour and only greys its text, so such a button is washed over with the colour behind it.
+    param($Button, [string]$Colour = '', [switch]$PaleWhenOff)
     if (-not $Colour) { $Colour = 'Gainsboro' }
     $Button.BackColor = $Colour; $Button.UseVisualStyleBackColor = $false
     $Button.FlatStyle = 'Flat'; $Button.FlatAppearance.BorderSize = 1
     $Button.FlatAppearance.BorderColor = Get-EdgeColour -Colour $Button.BackColor
     $Button.FlatAppearance.MouseOverBackColor = Get-EdgeColour -Colour $Button.BackColor -Factor 0.93
     $Button.FlatAppearance.MouseDownBackColor = Get-EdgeColour -Colour $Button.BackColor -Factor 0.84
+    if ($PaleWhenOff) {
+        $Button.Add_Paint({
+            if ($this.Enabled) { return }
+            $behind = [System.Drawing.SystemColors]::Control
+            if ($this.Parent) { $behind = $this.Parent.BackColor }
+            $wash = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(170, $behind))
+            try { $_.Graphics.FillRectangle($wash, $this.ClientRectangle) } finally { $wash.Dispose() }
+        })
+    }
 }
 
 function New-GuiButton {
@@ -75,8 +90,8 @@ function New-GuiButton {
     # can draw as bare text and read as a link (operator screenshots 2026-10-23); a coloured one draws its edges everywhere.
     # The colour is the meaning, the same on every console: blue asks the servers (read-only), red changes them, coral
     # removes, khaki reboots, wheat is the Trellix Agent services, steel blue stages files without installing, green saves
-    # on this PC, grey works on this PC; plum is one button only, the Health console's scripts and tasks audit.  The face is flat with a one-pixel edge in a darker shade of its own colour (the
-    # capability brief's look, field review 2026-11) - the colour stays functional, the raised bevel goes.
+    # on this PC, grey works on this PC; plum is one button only, the Health console's scripts and tasks audit.  The face is flat with a one-pixel edge in a darker shade of its own colour:
+    # the colour stays functional, and there is no raised bevel.
     Set-ButtonFace -Button $b -Colour $Colour
     if ($Tip) { $script:Gui['Tips'].SetToolTip($b, $Tip) }
     if ($ReadOnly) { $b.Tag = 'readonly' }
@@ -85,13 +100,71 @@ function New-GuiButton {
     return $b
 }
 
+function New-GuiSwitch {
+    # A tick box drawn as a switch - a pill with a knob, on the right and in colour when on, its text in bold then - for
+    # a choice that changes what a button will do and must not be overlooked.  It is a CheckBox underneath: Checked, a
+    # click, the space bar and the tool tip work as on any box.  Sized to its text in bold, so on and off take the same
+    # room.
+    param([string]$Text, [string]$Tip = '', [string]$OnColour = 'SteelBlue')
+    $sw = New-Object System.Windows.Forms.CheckBox
+    $sw.Text = $Text; $sw.AutoSize = $false; $sw.Tag = $OnColour
+    if ($script:Gui -and $script:Gui['Form']) { $sw.Font = $script:Gui['Form'].Font }
+    $bold = New-Object System.Drawing.Font($sw.Font, [System.Drawing.FontStyle]::Bold)
+    try { $textSize = [System.Windows.Forms.TextRenderer]::MeasureText($Text, $bold) } finally { $bold.Dispose() }
+    $high = [math]::Max(24, $textSize.Height + 6)
+    $sw.Size = New-Object System.Drawing.Size(((Get-GuiSwitchPillWidth -Height $high) + 7 + $textSize.Width + 4), $high)
+    if ($Tip -and $script:Gui -and $script:Gui['Tips']) { $script:Gui['Tips'].SetToolTip($sw, $Tip) }
+    $sw.Add_Paint({ Write-GuiSwitch -Switch $this -Graphics $_.Graphics })
+    $sw.Add_EnabledChanged({ $this.Invalidate() })
+    return $sw
+}
+
+function Get-GuiSwitchPillWidth {
+    # The pill of a switch is not quite twice as wide as it is high, and never higher than 20 px.
+    param([int]$Height)
+    return [int]([math]::Min(20, $Height - 4) * 1.9)
+}
+
+function Write-GuiSwitch {
+    # Paints a switch over the whole of its tick box (New-GuiSwitch): the pill - grey when off, the colour asked for
+    # when on, pale when it cannot be switched - the white knob at the side that says which, then the text.
+    param($Switch, $Graphics)
+    $g = $Graphics
+    $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+    $back = $Switch.BackColor; if ($Switch.Parent) { $back = $Switch.Parent.BackColor }
+    $fill = New-Object System.Drawing.SolidBrush($back)
+    try { $g.FillRectangle($fill, $Switch.ClientRectangle) } finally { $fill.Dispose() }
+    $pillHigh = [math]::Min(20, $Switch.Height - 4); $pillWide = Get-GuiSwitchPillWidth -Height $Switch.Height
+    $pillTop = [int](($Switch.Height - $pillHigh) / 2)
+    $colour = [System.Drawing.Color]::DarkGray
+    if (-not $Switch.Enabled) { $colour = [System.Drawing.Color]::Gainsboro }
+    elseif ($Switch.Checked) { $colour = [System.Drawing.Color]::FromName([string]$Switch.Tag) }
+    $pill = New-Object System.Drawing.Drawing2D.GraphicsPath
+    $brush = New-Object System.Drawing.SolidBrush($colour)
+    try {
+        $pill.AddArc(1, $pillTop, $pillHigh, $pillHigh, 90, 180); $pill.AddArc((1 + $pillWide - $pillHigh), $pillTop, $pillHigh, $pillHigh, 270, 180); $pill.CloseFigure()
+        $g.FillPath($brush, $pill)
+    } finally { $brush.Dispose(); $pill.Dispose() }
+    $knob = $pillHigh - 6; $knobLeft = 4; if ($Switch.Checked) { $knobLeft = 1 + $pillWide - $pillHigh + 3 }
+    $g.FillEllipse([System.Drawing.Brushes]::White, $knobLeft, ($pillTop + 3), $knob, $knob)
+    $style = [System.Drawing.FontStyle]::Regular; if ($Switch.Checked) { $style = [System.Drawing.FontStyle]::Bold }
+    $ink = [System.Drawing.SystemColors]::ControlText; if (-not $Switch.Enabled) { $ink = [System.Drawing.SystemColors]::GrayText }
+    $area = New-Object System.Drawing.Rectangle(($pillWide + 7), 0, ($Switch.Width - $pillWide - 7), $Switch.Height)
+    $font = New-Object System.Drawing.Font($Switch.Font, $style)
+    try { [System.Windows.Forms.TextRenderer]::DrawText($g, [string]$Switch.Text, $font, $area, $ink, ([System.Windows.Forms.TextFormatFlags]'Left, VerticalCenter, NoPadding')) } finally { $font.Dispose() }
+    # the dotted frame of the keyboard, when Windows shows such frames
+    $cues = $false
+    try { $cues = [bool]$Switch.GetType().GetProperty('ShowFocusCues', [System.Reflection.BindingFlags]'NonPublic, Instance').GetValue($Switch, $null) } catch { }
+    if ($Switch.Focused -and $cues) { [System.Windows.Forms.ControlPaint]::DrawFocusRectangle($g, (New-Object System.Drawing.Rectangle(($pillWide + 4), 1, ($Switch.Width - $pillWide - 5), ($Switch.Height - 2)))) }
+}
+
 function Get-DialogFrameColour {
     # The frame of every pop-up window: a darker shade of the brand blue (the main window wears the blue itself)
     return (Get-EdgeColour -Colour ([System.Drawing.Color]::FromName($script:Config.BrandColour)) -Factor 0.7)
 }
 
 function New-ToolkitDialogForm {
-    # Every pop-up window of the toolkit starts here (owner's ask, 2026-11-06): a Form with a 3 px frame in a darker shade
+    # Every pop-up window of the toolkit starts here: a Form with a 3 px frame in a darker shade
     # of the brand blue, like the main window's, and the window icon.  The padding keeps docked children off the frame;
     # the frame is painted on every paint and after every resize; absolutely placed controls start at 10 px or more.
     # A MessageBox (Show-PatcherMessage) is Windows' own window and cannot wear it.
@@ -104,6 +177,18 @@ function New-ToolkitDialogForm {
     })
     $f.Add_Resize({ $this.Invalidate() })
     return $f
+}
+
+function Get-ToolkitFrontWindow {
+    # The window of the toolkit a new window has to stand in front of: the innermost one that waits for an answer (the
+    # Accounts window, the Assign window over it ...), else the toolkit's own.  $null while no window of the toolkit is
+    # on screen.
+    if (-not $script:Gui) { return $null }
+    $main = $script:Gui['Form']
+    if (-not $main -or $main.IsDisposed -or -not $main.Visible) { return $null }
+    $front = $main
+    try { foreach ($f in @([System.Windows.Forms.Application]::OpenForms)) { if ($f -and -not $f.IsDisposed -and $f.Visible -and $f.Modal) { $front = $f } } } catch { }
+    return $front
 }
 
 function Get-EdgeColour {
@@ -212,7 +297,9 @@ function Invoke-GuiAction {
     # -ReadOnly actions (status checks, WinRM test) may run WHILE an install is in progress - the
     # install's own wait loop pumps the message queue, so a click arrives in the middle of it and the
     # read-only action simply runs nested, without touching the busy flag or the locked buttons.
-    param([string]$Name, [scriptblock]$Action, [switch]$ReadOnly)
+    # -NoRepaint: the action changes nothing a console shows (a report written, a folder opened), so no repaint
+    # follows it.  An action says the same of one run with Set-RepaintSkipped (its window was closed with Cancel).
+    param([string]$Name, [scriptblock]$Action, [switch]$ReadOnly, [switch]$NoRepaint)
     if ($script:Gui['Busy']) {
         # what has to wait is said in the log and, with the offer of another window to work in, in a small window that
         # holds nothing up (Show-BusyOffer, 15-Sessions.ps1)
@@ -220,13 +307,17 @@ function Invoke-GuiAction {
         if ($script:Gui['NestedBusy']) { Show-BusyOffer "A read-only action is already running alongside '$($script:Gui['BusyName'])' - wait for it"; return }
         $script:Gui['NestedBusy'] = $true
         Write-PatchLog "$Name requested while '$($script:Gui['BusyName'])' is running - allowed, it is read-only" 'WHY'
+        # what the action that is running said of its own repaint (Set-RepaintSkipped) stands when this one is over
+        $outerSkipped = [bool]$script:Gui['RepaintSkipped']
+        $script:Gui['RepaintSkipped'] = $false
         try {
             & $Action
         } catch {
             Write-PatchLog "$Name failed: $(Get-ShortError $_)" 'ERROR'
         } finally {
             $script:Gui['NestedBusy'] = $false
-            Invoke-ConsoleRefresh
+            $quiet = ($NoRepaint -or $script:Gui['RepaintSkipped']); $script:Gui['RepaintSkipped'] = $outerSkipped
+            if (-not $quiet) { Invoke-ConsoleRefresh }
         }
         return
     }
@@ -235,6 +326,7 @@ function Invoke-GuiAction {
     foreach ($b in $script:Gui['Buttons']) { if ($b.Tag -ne 'readonly') { $b.Enabled = $false } }
     $script:Gui['Progress'].Style = 'Marquee'
     Set-GuiStatus "$Name ..."
+    $script:Gui['RepaintSkipped'] = $false
     try {
         & $Action
     } catch {
@@ -243,13 +335,20 @@ function Invoke-GuiAction {
     } finally {
         $script:Gui['Progress'].Style = 'Blocks'
         $script:Gui['Progress'].Value = 0
-        try { Invoke-ConsoleRefresh } catch { Write-PatchLog "refresh failed: $(Get-ShortError $_)" 'WARN' }   # before Busy is cleared: no queued click may start inside a half-built grid
+        $quiet = ($NoRepaint -or $script:Gui['RepaintSkipped']); $script:Gui['RepaintSkipped'] = $false
+        if (-not $quiet) { try { Invoke-ConsoleRefresh } catch { Write-PatchLog "refresh failed: $(Get-ShortError $_)" 'WARN' } }   # before Busy is cleared: no queued click may start inside a half-built grid
         foreach ($b in $script:Gui['Buttons']) { $b.Enabled = $true }
         $script:Gui['Busy'] = $false
         try { Close-BusyOffer } catch { }   # the wait is over: the offer of another window goes with it
         $script:Gui['QuipLabel'].Text = Get-RandomQuip
         Set-GuiStatus 'Ready.'
     }
+}
+
+function Set-RepaintSkipped {
+    # Said by an action that turned out to change nothing (its window was closed with Cancel, nothing was picked):
+    # Invoke-GuiAction leaves the repaint out for this one run.
+    $script:Gui['RepaintSkipped'] = $true
 }
 
 function Test-GuiDialogAllowed {
@@ -278,7 +377,7 @@ function Register-ConsoleRefresher {
 
 function Show-RepaintNotice {
     # The status bar says which console is repainting and the pointer waits, both painted at once: a repaint blocks the
-    # window, and with many servers the operator saw nothing move for seconds after opening a tab (owner 2026-11-09).
+    # window, and with many servers nothing moves for seconds after a tab is opened.
     # -Off puts the text and the pointer back.  Nothing before the window shows (-NoShow, the start-up).
     param([string]$Console, [switch]$Off)
     $form = $script:Gui['Form']; $label = $script:Gui['StatusLabel']
@@ -296,11 +395,14 @@ function Show-RepaintNotice {
 
 function Invoke-ConsoleRefresh {
     # Repaints the console on screen.  The others are only marked stale and repaint when their tab is opened: with
-    # hundreds of servers a repaint of all three consoles after every click costs seconds.  Before the window is shown
+    # hundreds of servers a repaint of every console after every click costs seconds.  Before the window is shown
     # (-NoShow) or with -All, every console repaints.  A hand edit of a data, SOE or security file since the
-    # last repaint clears the cached verdicts first.
+    # last repaint clears the cached verdicts first - those of the console the file feeds, where it feeds one alone
+    # (Test-ToolFilesChanged).  While a loading box is up (Invoke-WithLoadingBox) nothing
+    # repaints: the box is working on what a repaint would read, and the repaint asked for runs once it has closed.
     param([switch]$All)
-    if (Test-ToolFilesChanged) { Clear-CheckRowCache }
+    if ($script:Gui['Loading']) { $script:Gui['RefreshAfterLoading'] = $true; return }
+    if (Test-ToolFilesChanged) { if ($script:ToolFilesChanged -eq 'Health' -or $script:ToolFilesChanged -eq 'Security') { Clear-CheckRowCache -Console $script:ToolFilesChanged } else { Clear-CheckRowCache } }
     $map = $script:Gui['RefreshByConsole']; if (-not $map) { return }
     $visible = ''
     if (-not $All -and $script:Gui['Form'] -and $script:Gui['Form'].Visible -and $script:Gui['Tabs']) { try { $visible = [string]$script:Gui['Tabs'].SelectedTab.Tag } catch { $visible = '' } }
@@ -317,6 +419,7 @@ function Update-StaleConsole {
     # The tab just opened: repaint its console if a refresh skipped it while it was hidden.
     param([string]$Console)
     if (-not $Console -or -not $script:Gui['Stale'] -or -not $script:Gui['Stale'][$Console]) { return }
+    if ($script:Gui['Loading']) { $script:Gui['RefreshAfterLoading'] = $true; return }   # the console stays marked: the repaint after the box takes it
     $r = $script:Gui['RefreshByConsole'][$Console]; if (-not $r) { return }
     Show-RepaintNotice -Console $Console
     try { & $r } catch { Write-PatchLog "refresh of the $Console console failed: $(Get-ShortError $_)" 'WARN' } finally { Show-RepaintNotice -Console $Console -Off }
@@ -337,8 +440,109 @@ function New-ConsoleGrid {
     $lv.Dock = 'Fill'; $lv.HideSelection = $false; $lv.ShowItemToolTips = $true
     Set-GridColumns -Grid $lv -Columns $Columns
     $lv.Add_Resize({ Resize-GridFillColumn -Grid $this })
+    Enable-GridSort -Grid $lv   # a click on a heading sorts the rows by that column
     if (-not $NoCheckBoxes) { Set-GridTickOnBoxOnly -Grid $lv }
     return $lv
+}
+
+# ---------------------------------------------------------------------
+#  Sorting a grid by a column.  A click on a heading sorts the rows by that column, a second click turns the
+#  order round, a third puts the rows back the way they were built (the order of the group files).  The choice
+#  stays with the grid: the rows of the next rebuild - after a check, say - come back sorted the same way.  Rows
+#  with the same value keep the order they were built in.
+#  While the rows are put back, $script:GridSorting is set.  A ListView raises ItemCheck and ItemChecked for
+#  every row it is handed, ticked by anyone or not: a handler of those events returns at once while it is set -
+#  no tick has changed.
+# ---------------------------------------------------------------------
+$script:GridSort = @{}        # grid (its hash code) -> @{ Column; Descending; Built = the rows in the order they were built }
+$script:GridSorting = $false
+
+function Enable-GridSort {
+    # The grid's headings sort its rows from now on; the grid's entry goes with the grid.
+    param($Grid)
+    $Grid.Add_ColumnClick({ Set-GridSort -Grid $this -Column ([string]$this.Columns[$_.Column].Text) })
+    $Grid.Add_Disposed({ $script:GridSort.Remove($this.GetHashCode()) })
+}
+
+function Get-GridSortKey {
+    # The text of a cell as something to sort by: lower case, and every run of digits padded to twelve - so 9 comes
+    # before 10, 12.5.0 before 12.10.0, and a date written yyyy-MM-dd HH:mm sorts by time as it stands.
+    param([string]$Text)
+    return [regex]::Replace(([string]$Text).Trim().ToLowerInvariant(), '\d+', { param($m) $m.Value.PadLeft(12, '0') })
+}
+
+function Get-GridSortedItems {
+    # The rows in the order of one column: the keys are worked out once per row, then one sort - by the key, and
+    # by the place the row had, so rows with the same value stay as they were.
+    param([object[]]$Items, [int]$Index, [bool]$Descending)
+    $n = 0
+    $keyed = foreach ($it in @($Items)) {
+        $text = ''; if ($Index -lt $it.SubItems.Count) { $text = [string]$it.SubItems[$Index].Text }
+        [pscustomobject]@{ Key = (Get-GridSortKey $text); Place = $n; Item = $it }
+        $n++
+    }
+    return @($keyed | Sort-Object -Property @{ Expression = 'Key'; Descending = $Descending }, @{ Expression = 'Place'; Descending = $false } | ForEach-Object { $_.Item })
+}
+
+function Get-GridSortText {
+    # 'Group, A to Z' - how the grid is sorted, or '' when its rows are in the order they were built.
+    param($Grid)
+    $state = $null; if ($Grid) { $state = $script:GridSort[$Grid.GetHashCode()] }
+    if (-not $state -or -not $state.Column) { return '' }
+    return ('{0}, {1}' -f $state.Column, $(if ($state.Descending) { 'Z to A' } else { 'A to Z' }))
+}
+
+function Set-GridSort {
+    # A click on a heading: that column A to Z, the same heading again Z to A, a third time the built order.
+    param($Grid, [string]$Column)
+    if (-not $Grid -or -not $Column) { return }
+    $key = $Grid.GetHashCode()
+    $state = $script:GridSort[$key]
+    if (-not $state) { $state = @{ Column = ''; Descending = $false; Built = @($Grid.Items) }; $script:GridSort[$key] = $state }
+    if ($state.Column -ne $Column) { $state.Column = $Column; $state.Descending = $false }
+    elseif (-not $state.Descending) { $state.Descending = $true }
+    else { $state.Column = '' }
+    Invoke-GridSort -Grid $Grid
+    # said in the status bar - not while an action runs: the line there is the action's
+    if ($script:Gui -and -not $script:Gui['Busy']) {
+        $how = Get-GridSortText -Grid $Grid
+        Set-GuiStatus $(if ($how) { 'Sorted by ' + $how } else { 'Sorting off - the rows are in the order of the list again' })
+    }
+}
+
+function Invoke-GridSort {
+    # Puts the grid's rows in the order its entry asks for.  The rows themselves are handed back - ticks, colours,
+    # tool tips and the selection stay with them.  An entry without a column ends here: the built order, no entry.
+    param($Grid)
+    if (-not $Grid) { return }
+    $key = $Grid.GetHashCode()
+    $state = $script:GridSort[$key]
+    if (-not $state) { return }
+    $rows = @($state.Built)
+    if ($state.Column) {
+        $at = [array]::IndexOf(@($Grid.Columns | ForEach-Object { [string]$_.Text }), [string]$state.Column)
+        if ($at -lt 0) { $state.Column = '' }   # the column is no longer shown: the sort goes with it
+        else { $rows = @(Get-GridSortedItems -Items $rows -Index $at -Descending ([bool]$state.Descending)) }
+    }
+    $wasProgrammatic = [bool]$script:GridProgrammatic
+    $script:GridProgrammatic = $true; $script:GridSorting = $true
+    $Grid.BeginUpdate()
+    try {
+        $Grid.Items.Clear()
+        if ($rows.Count -gt 0) { $Grid.Items.AddRange([System.Windows.Forms.ListViewItem[]]$rows) }
+    } finally { $Grid.EndUpdate(); $script:GridSorting = $false; $script:GridProgrammatic = $wasProgrammatic }
+    if (-not $state.Column) { $script:GridSort.Remove($key) }
+}
+
+function Update-GridSort {
+    # After a grid was rebuilt row by row (the O/S Patching list builds its own): the rows it holds now are the
+    # built order, and the sort chosen for it is put on again.  Set-GridRows does the same for every other grid.
+    param($Grid)
+    if (-not $Grid) { return }
+    $state = $script:GridSort[$Grid.GetHashCode()]
+    if (-not $state) { return }
+    $state.Built = @($Grid.Items)
+    Invoke-GridSort -Grid $Grid
 }
 
 function Set-GridTickOnBoxOnly {
@@ -360,15 +564,16 @@ function Set-GridTickOnBoxOnly {
 }
 
 function Set-GridChecks {
-    # Tick or untick every row from code (the Tick all / Untick buttons) - bypasses the box-only rule above.
+    # Tick or untick every row from code (the Tick all / Untick all buttons) - bypasses the box-only rule above.
     param($Grid, [bool]$Checked)
     $script:GridProgrammatic = $true
     try { foreach ($i in $Grid.Items) { $i.Checked = $Checked } } finally { $script:GridProgrammatic = $false }
 }
 
 function Resize-GridFillColumn {
-    # Gives the column tagged 'fill:<minimum>' the width that is left over (never less than its minimum).
-    param($Grid)
+    # Gives the column tagged 'fill:<minimum>' the width that is left over (never less than its minimum).  -NoCheck:
+    # without the look a moment later, for the repair that look makes (Repair-GridScrollBar).
+    param($Grid, [switch]$NoCheck)
     if (-not $Grid -or $Grid.Columns.Count -eq 0) { return }
     $fill = $null; $others = 0
     foreach ($c in $Grid.Columns) { if ([string]$c.Tag -like 'fill:*') { $fill = $c } else { $others += $c.Width } }
@@ -380,11 +585,12 @@ function Resize-GridFillColumn {
     # ComCtl quirk (field finding 2026-10-19): a grid that was scrolled sideways and then grows until everything fits
     # ends up with its content shifted RIGHT by the old scroll amount - no scrollbar, last column off the edge.  The
     # shift only appears after this handler has returned, so a one-shot timer looks again a moment later.
-    if ($Grid.Items.Count -gt 0) { Start-GridOriginCheck -Grid $Grid }
+    if (-not $NoCheck -and $Grid.Items.Count -gt 0) { Start-GridOriginCheck -Grid $Grid }
 }
 
 function Start-GridOriginCheck {
-    # One 60 ms timer per grid (kept in $script:GridRepairTimers), restarted on every resize; its tick runs Repair-GridOrigin.
+    # One 60 ms timer per grid (kept in $script:GridRepairTimers), restarted on every resize; its tick runs Repair-GridOrigin
+    # and Repair-GridScrollBar.
     param($Grid)
     if (-not $script:GridRepairTimers) { $script:GridRepairTimers = @{} }
     $key = $Grid.GetHashCode()
@@ -392,7 +598,7 @@ function Start-GridOriginCheck {
     if (-not $timer) {
         $timer = New-Object System.Windows.Forms.Timer
         $timer.Interval = 60; $timer.Tag = $Grid
-        $timer.Add_Tick({ $this.Stop(); Repair-GridOrigin -Grid $this.Tag })   # $this = the timer; its Tag = the grid
+        $timer.Add_Tick({ $this.Stop(); [void](Repair-GridOrigin -Grid $this.Tag); [void](Repair-GridScrollBar -Grid $this.Tag) })   # $this = the timer; its Tag = the grid
         $script:GridRepairTimers[$key] = $timer
     }
     $timer.Stop(); $timer.Start()
@@ -409,6 +615,23 @@ function Repair-GridOrigin {
     $Grid.BeginUpdate()
     try { $Grid.View = 'List'; $Grid.View = 'Details' } finally { $Grid.EndUpdate() }
     Write-PatchLog ('grid origin repaired (content was shifted {0} px right after a resize)' -f $shift) 'INFO'
+    return $true
+}
+
+function Repair-GridScrollBar {
+    # A grid made narrower can keep its sideways scroll bar after the fill column has given way and every column fits
+    # again; in a list that is only as high as its rows the bar then covers the last of them.  Here the last column is
+    # set one pixel narrower and back, which makes the list count again, and the fill column is given what is left
+    # then.  Only for a grid that has the bar while its columns fit.  Returns $true when that was done.
+    param($Grid)
+    if (-not $Grid -or $Grid.IsDisposed -or $Grid.Columns.Count -eq 0) { return $false }
+    if (($Grid.Height - $Grid.ClientSize.Height) -lt [System.Windows.Forms.SystemInformation]::HorizontalScrollBarHeight) { return $false }
+    $sum = 0; foreach ($c in $Grid.Columns) { $sum += $c.Width }
+    if ($sum -gt $Grid.ClientSize.Width) { return $false }
+    $last = $Grid.Columns[$Grid.Columns.Count - 1]
+    $wide = $last.Width
+    $last.Width = $wide - 1; $last.Width = $wide
+    Resize-GridFillColumn -Grid $Grid -NoCheck
     return $true
 }
 function Set-GridColumns {
@@ -462,7 +685,16 @@ function Set-GridRows {
         if ($wasChecked.Count -gt 0 -and $wasChecked.ContainsKey($first)) { $item.Checked = $true }
         $items.Add($item)
     }
-    $Grid.Items.AddRange($items.ToArray())
+    # a grid sorted by a column (Set-GridSort) gets its new rows in that order; a column that is gone takes the sort with it
+    $ordered = $items.ToArray()
+    $sort = $script:GridSort[$Grid.GetHashCode()]
+    if ($sort) {
+        $sort.Built = $ordered
+        $at = [array]::IndexOf($names, [string]$sort.Column)
+        if ($at -ge 0) { $ordered = [System.Windows.Forms.ListViewItem[]]@(Get-GridSortedItems -Items $ordered -Index $at -Descending ([bool]$sort.Descending)) }
+        else { $script:GridSort.Remove($Grid.GetHashCode()) }
+    }
+    $Grid.Items.AddRange($ordered)
     } finally { $Grid.EndUpdate(); $script:GridProgrammatic = $false }   # never leave a grid frozen or the tick guard off
     Resize-GridFillColumn -Grid $Grid
 }
@@ -517,7 +749,7 @@ function New-ConsoleBanner {
     $s = New-Object System.Windows.Forms.Label
     $s.Text = $Subtitle; $s.ForeColor = 'White'; $s.AutoSize = $true
     $s.Font = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Italic)
-    $s.Location = New-Object System.Drawing.Point(520, 24)
+    $s.Location = New-Object System.Drawing.Point([math]::Max(520, 12 + $t.PreferredWidth + 16), 24)   # after a title that is longer than most
     $banner.Controls.Add($s)
     # A window that was not started with "Run as administrator": said in the top right corner of every console, for as
     # long as the window is open.  A click opens the page that lists what does not run then (Show-UnelevatedHelp).
@@ -788,12 +1020,25 @@ function Save-HtmlAs {
 function Show-DetailsWindow {
     # The window behind every console's double-click.  -Html shows a formatted page (headings, tables, coloured
     # lights, wrapped text) in the built-in browser control, offline; -Text shows plain text in a box.
-    param([string]$Title, [string]$Text = '', [string]$Html = '')
+    # -Owner: the window it opens over, where that is not the main window (a page asked for from another window).
+    # -Actions: extra buttons on the bar of an -Html window, left of Save as HTML... (New-DetailsWindowForm).
+    param([string]$Title, [string]$Text = '', [string]$Html = '', $Owner = $null, [object[]]$Actions = @())
+    if (-not $Owner -or $Owner.IsDisposed) { $Owner = $script:Gui['Form'] }
+    $dlg = New-DetailsWindowForm -Title $Title -Text $Text -Html $Html -Owner $Owner -Actions $Actions
+    [void]$dlg.ShowDialog($Owner)
+    $dlg.Dispose()
+}
+
+function New-DetailsWindowForm {
+    # Builds the details window without showing it.  $Actions: @{ Text; Width; Tip; OnClick } each - a button of the
+    # page's own on the bar (the how-to pages: Open companion folder); the hint of the bar says what a press did.
+    param([string]$Title, [string]$Text = '', [string]$Html = '', $Owner = $null, [object[]]$Actions = @())
     $dlg = New-ToolkitDialogForm
     $dlg.Text = $Title
     # 1200 x 780, or what the screen has: on a 1366 x 768 laptop the full size would put the button bar below the edge
     $w = 1200; $h = 780
-    try { $owner = $script:Gui['Form']; if ($owner -and -not $owner.IsDisposed) { $wa = [System.Windows.Forms.Screen]::FromControl($owner).WorkingArea; $w = [math]::Min($w, $wa.Width - 40); $h = [math]::Min($h, $wa.Height - 40) } } catch { }
+    if (-not $Owner -or $Owner.IsDisposed) { $Owner = $script:Gui['Form'] }
+    try { if ($Owner -and -not $Owner.IsDisposed) { $wa = [System.Windows.Forms.Screen]::FromControl($Owner).WorkingArea; $w = [math]::Min($w, $wa.Width - 40); $h = [math]::Min($h, $wa.Height - 40) } } catch { }
     $dlg.Size = New-Object System.Drawing.Size($w, $h)
     $dlg.StartPosition = 'CenterParent'
     $dlg.Font = New-Object System.Drawing.Font('Segoe UI', 9)
@@ -802,9 +1047,13 @@ function Show-DetailsWindow {
         $view.Dock = 'Fill'; $view.ScriptErrorsSuppressed = $true; $view.AllowNavigation = $false; $view.AllowWebBrowserDrop = $false; $view.IsWebBrowserContextMenuEnabled = $true
         $view.DocumentText = $Html
         $script:Gui['DetailsHtml'] = $Html
-        $bar = New-DialogButtonBar -Dialog $dlg -Buttons @(@{ Text = 'Save as HTML...'; Width = 130 }, @{ Text = 'Close'; Result = 'Cancel'; Width = 90 }) -Height 40 -Hint 'Ctrl+A then Ctrl+C copies the page; Save as HTML... asks where to save it (the reports folder is offered first).'
+        $extra = @($Actions | Where-Object { $_ })
+        $specs = @($extra | ForEach-Object { @{ Text = [string]$_.Text; Width = $_.Width; Tip = [string]$_.Tip } }) + @(@{ Text = 'Save as HTML...'; Width = 130 }, @{ Text = 'Close'; Result = 'Cancel'; Width = 90 })
+        $bar = New-DialogButtonBar -Dialog $dlg -Buttons $specs -Height 40 -Hint 'Ctrl+A then Ctrl+C copies the page; Save as HTML... asks where to save it (the reports folder is offered first).'
         $script:Gui['DetailsHint'] = $bar.Panel.Controls[0]
-        $bar.Buttons[0].Add_Click({
+        $script:Gui['DetailsHint'].SendToBack()   # a narrow window: the buttons stay readable, the hint gives way
+        for ($i = 0; $i -lt $extra.Count; $i++) { $bar.Buttons[$i].Add_Click($extra[$i].OnClick) }
+        $bar.Buttons[$extra.Count].Add_Click({
             try {
                 $path = Save-HtmlAs -Html $script:Gui['DetailsHtml'] -BaseName ('Details-' + $script:Gui['DetailsTitle']) -Owner $this.FindForm()
                 if ($path) { $script:Gui['DetailsHint'].Text = 'Saved: ' + $path } else { $script:Gui['DetailsHint'].Text = 'Not saved.' }
@@ -813,7 +1062,7 @@ function Show-DetailsWindow {
         $script:Gui['DetailsTitle'] = $Title
         $dlg.Controls.Add($view)
         $view.BringToFront()
-        $dlg.CancelButton = $bar.Buttons[1]
+        $dlg.CancelButton = $bar.Buttons[$extra.Count + 1]
     } else {
         $box = New-Object System.Windows.Forms.TextBox
         $box.Multiline = $true; $box.ReadOnly = $true; $box.ScrollBars = 'Both'; $box.WordWrap = $false
@@ -825,8 +1074,7 @@ function Show-DetailsWindow {
         $box.BringToFront()
         $dlg.CancelButton = $bar.Buttons[0]
     }
-    [void]$dlg.ShowDialog($script:Gui['Form'])
-    $dlg.Dispose()
+    return $dlg
 }
 
 function Get-ConsoleName {
@@ -841,7 +1089,7 @@ function Get-ConsoleName {
 function Register-PanelButtonRows {
     # A right-hand panel's rows of two or three buttons keep up with the panel's width (the divider dragged, a wide
     # window): the full-width buttons are anchored to the right edge already; these rows are re-laid on every resize,
-    # each button keeping its share of the width, so every right edge is the same (owner's screenshot 2026-10-28).
+    # each button keeping its share of the width, so every right edge is the same.
     # A row = the buttons that share a Top and are narrower than the full width.
     # The full-width controls (list, folder line, PATCH IT!, Help ...) and the ones pinned to the right edge are placed
     # here too, not by Anchor: in a scrolling panel narrower than its design width WinForms' anchoring stops 5 px short
@@ -966,10 +1214,12 @@ function Get-ToolkitStartSize {
 }
 
 function Register-ConsoleTab {
-    # Creates a TabPage whose header is painted in the console colour (see the DrawItem handler).
-    param($Tabs, [string]$Console, [string]$Text)
+    # Creates a TabPage whose header is painted in the console colour (see the DrawItem handler).  -Mark 'Bolt' puts
+    # the toolkit's lightning bolt before the text: the tab that is the team's own notes, not a console of checks.
+    param($Tabs, [string]$Console, [string]$Text, [string]$Mark = '')
     $page = New-Object System.Windows.Forms.TabPage
     $page.Text = $Text; $page.Tag = $Console; $page.BackColor = 'White'
+    if ($Mark) { $script:Gui['TabMarks'][$Console] = $Mark }
     $Tabs.TabPages.Add($page)
     return $page
 }
@@ -983,7 +1233,7 @@ function Show-ToolkitGui {
     Add-Type -AssemblyName System.Drawing
     [System.Windows.Forms.Application]::EnableVisualStyles()
 
-    $script:Gui = @{ Buttons = @(); Busy = $false; Tips = (New-Object System.Windows.Forms.ToolTip); RefreshByConsole = [ordered]@{}; Stale = @{}; GroupCombos = @(); OnFirstShow = @{}; RightPanels = @() }
+    $script:Gui = @{ Buttons = @(); Busy = $false; Tips = (New-Object System.Windows.Forms.ToolTip); RefreshByConsole = [ordered]@{}; Stale = @{}; GroupCombos = @(); OnFirstShow = @{}; RightPanels = @(); TabMarks = @{} }
     if ($script:Session) { Stop-ToolkitSession }   # a window opened again in the same PowerShell: the earlier one's entry goes (15-Sessions.ps1)
     $font = New-Object System.Drawing.Font('Segoe UI', 9)
 
@@ -1008,8 +1258,9 @@ function Show-ToolkitGui {
     $statusLabel.Text = 'Ready.'; $statusLabel.Spring = $true; $statusLabel.TextAlign = 'MiddleLeft'
     $progress = New-Object System.Windows.Forms.ToolStripProgressBar
     $progress.Size = New-Object System.Drawing.Size(220, 16); $progress.ToolTipText = 'Patch-o-meter'
-    # Stop: shown only while a read-only collector runs - the servers that have not answered are given up (nothing is
-    # changed on them); an install is never stoppable from here (06-Install waits its own way and never stops a job)
+    # Stop: shown while a read-only collector waits - the servers that have not answered are given up (nothing is
+    # changed on them) - and, as "Let the servers go", while an install is watched (Watch-PatchRuns, 06-Install.ps1):
+    # the watch ends, the installs carry on
     $stop = New-Object System.Windows.Forms.ToolStripButton
     $stop.Text = 'Stop waiting'; $stop.Visible = $false; $stop.ToolTipText = 'Stop waiting for the servers that have not answered (read-only)'
     $stop.Add_Click({ $script:Gui['StopRequested'] = $true; $this.Enabled = $false; $this.Text = 'stopping...' })
@@ -1021,8 +1272,8 @@ function Show-ToolkitGui {
     $outer.Dock = 'Fill'; $outer.Orientation = 'Horizontal'; $outer.BackColor = [System.Drawing.SystemColors]::Control
     $outer.FixedPanel = 'Panel2'   # the log keeps its height when the window is resized or maximised; the consoles grow
     $tabs = New-Object System.Windows.Forms.TabControl
-    # eight tabs of 132 px fit the narrowest window (MinimumSize 1100) without scroll arrows
-    $tabs.Dock = 'Fill'; $tabs.DrawMode = 'OwnerDrawFixed'; $tabs.ItemSize = New-Object System.Drawing.Size(132, 30); $tabs.SizeMode = 'Fixed'
+    # ten tabs of 106 px fit the narrowest window (MinimumSize 1100 leaves the row 1078) without scroll arrows
+    $tabs.Dock = 'Fill'; $tabs.DrawMode = 'OwnerDrawFixed'; $tabs.ItemSize = New-Object System.Drawing.Size(106, 30); $tabs.SizeMode = 'Fixed'
     # The tab headers are bold, but a Font set on the TabControl is inherited by every page and every grid on
     # it - so the header font is kept separately and used only by the DrawItem handler below.
     $script:Gui['TabHeaderFont'] = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold)
@@ -1035,13 +1286,25 @@ function Show-ToolkitGui {
         $e.Graphics.FillRectangle($brush, $e.Bounds)
         if ($e.Index -eq $src.SelectedIndex) { $pen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromName($fore), 3); $e.Graphics.DrawLine($pen, $e.Bounds.Left, $e.Bounds.Bottom - 2, $e.Bounds.Right, $e.Bounds.Bottom - 2) }
         $fmt = New-Object System.Drawing.StringFormat; $fmt.Alignment = 'Center'; $fmt.LineAlignment = 'Center'
-        $e.Graphics.DrawString($page.Text, $script:Gui['TabHeaderFont'], (New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromName($fore))), [System.Drawing.RectangleF]::op_Implicit($e.Bounds), $fmt)
+        $textArea = [System.Drawing.RectangleF]::op_Implicit($e.Bounds)
+        if ($script:Gui['TabMarks'][[string]$page.Tag] -eq 'Bolt') {
+            # the bolt of the toolkit's logo (seven corners on a 32-unit drawing), 16 px high, in gold, left of the text
+            $boltWidth = $e.Graphics.MeasureString($page.Text, $script:Gui['TabHeaderFont']).Width
+            $boltLeft = $e.Bounds.Left + [math]::Max(1, [int](($e.Bounds.Width - $boltWidth - 9) / 2))
+            $boltTop = $e.Bounds.Top + [int](($e.Bounds.Height - 16) / 2)
+            $boltPoints = [System.Drawing.PointF[]]@(foreach ($p in @(@(14, 1), @(22, 1), @(18, 13), @(25, 13), @(10, 31), @(14, 18), @(7, 18))) { New-Object System.Drawing.PointF(([single]($boltLeft - 3 + $p[0] * 0.5)), ([single]($boltTop + $p[1] * 0.5))) })
+            $boltSmooth = $e.Graphics.SmoothingMode; $e.Graphics.SmoothingMode = 'AntiAlias'
+            $e.Graphics.FillPolygon([System.Drawing.Brushes]::Gold, $boltPoints)
+            $e.Graphics.SmoothingMode = $boltSmooth
+            $textArea = New-Object System.Drawing.RectangleF(([single]($boltLeft + 9)), ([single]$e.Bounds.Top), ([single]($boltWidth + 2)), ([single]$e.Bounds.Height))
+        }
+        $e.Graphics.DrawString($page.Text, $script:Gui['TabHeaderFont'], (New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromName($fore))), $textArea, $fmt)
     })
     $tabs.Add_SelectedIndexChanged({
         $p = $this.SelectedTab; if (-not $p) { return }
         Set-GuiStatus ("{0} console" -f $p.Text)
         Update-StaleConsole -Console ([string]$p.Tag)
-        $first = $script:Gui['OnFirstShow'][[string]$p.Tag]   # a console that builds its page only when first opened (About, Commands)
+        $first = $script:Gui['OnFirstShow'][[string]$p.Tag]   # a console that builds its page only when first opened (About, Commands, Networks, Shared Links)
         # not while a read-only action already runs nested (the page's action would be refused and the entry lost): the next visit builds it
         if ($first -and -not $script:Gui['NestedBusy']) { $script:Gui['OnFirstShow'].Remove([string]$p.Tag); & $first }
     })
@@ -1068,6 +1331,8 @@ function Show-ToolkitGui {
     New-SoftwareConsole -Tabs $tabs
     New-HealthConsole -Tabs $tabs
     New-SecurityConsole -Tabs $tabs
+    New-NetworksConsole -Tabs $tabs
+    New-SharedLinksConsole -Tabs $tabs
     New-CommandsConsole -Tabs $tabs
     New-CodeTourTab -Tabs $tabs
     New-SettingsConsole -Tabs $tabs
@@ -1087,7 +1352,7 @@ function Show-ToolkitGui {
         # only now does the session timer take in what other windows write: the window has read the files itself
         Start-SessionResultsWatch -Stamp $stampBefore
     })
-    # Closing the window while a copy or install is running would leave sessions and DISM to their fate.
+    # Closing the window while an action runs would cut a copy short or leave a watched install unrecorded: refused.
     $form.Add_FormClosing({
         if ($script:Gui['Busy']) {
             $_.Cancel = $true
@@ -1156,7 +1421,7 @@ function Show-ToolkitGui {
         try { $rt = $script:Gui['RebootWatchTimer']; if ($rt) { $rt.Stop(); $rt.Dispose(); $script:Gui.Remove('RebootWatchTimer') }; Stop-RebootWatch } catch { }   # the servers still looked for after a reboot are named in the log
         $form.Dispose()
         # When the launcher was dot-sourced ($NoGui), $script: is the console's own scope - do not leave a password behind.
-        if ($script:Credential) { Clear-PatcherCredential }
+        if (Test-AccountsHeld) { Clear-PatcherCredential }
         Write-PatchLog 'GUI closed. Bye!' 'INFO'
     }
 }
@@ -1182,6 +1447,90 @@ function Initialize-ToolkitData {
     Invoke-ConsoleRefresh
 }
 
+function New-LoadingBoxForm {
+    # The small box that stands in front of the window while something takes a while: a heading in bold, a line
+    # that says what is being worked on, and a bar.  It has no close box - whoever shows it closes it.
+    # Returns @{ Form; Head; Line; Bar }.
+    param([string]$Title, [string]$Heading, [string]$Line = '', [int]$Total = 1)
+    $box = New-ToolkitDialogForm
+    $box.Text = $Title; $box.FormBorderStyle = 'FixedDialog'; $box.ControlBox = $false
+    $box.MaximizeBox = $false; $box.MinimizeBox = $false; $box.ShowInTaskbar = $false; $box.StartPosition = 'CenterParent'
+    $box.ClientSize = New-Object System.Drawing.Size(480, 112); $box.Font = New-Object System.Drawing.Font('Segoe UI', 10)
+    $head = New-Object System.Windows.Forms.Label
+    $head.Text = $Heading; $head.AutoSize = $false
+    $head.Font = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold)
+    $head.Location = New-Object System.Drawing.Point(16, 14); $head.Size = New-Object System.Drawing.Size(448, 22)
+    $text = New-Object System.Windows.Forms.Label
+    $text.Text = $Line; $text.AutoSize = $false; $text.AutoEllipsis = $true
+    $text.Location = New-Object System.Drawing.Point(16, 40); $text.Size = New-Object System.Drawing.Size(448, 22)
+    $bar = New-Object System.Windows.Forms.ProgressBar
+    $bar.Style = 'Continuous'; $bar.Minimum = 0; $bar.Maximum = [Math]::Max(1, $Total); $bar.Value = 0
+    $bar.Location = New-Object System.Drawing.Point(16, 72); $bar.Size = New-Object System.Drawing.Size(448, 20)
+    $box.Controls.AddRange([System.Windows.Forms.Control[]]@($head, $text, $bar))
+    return @{ Form = $box; Head = $head; Line = $text; Bar = $bar }
+}
+
+function Invoke-LoadingBoxSteps {
+    # The work of a loading box, from what $script:Gui['LoadBox'] holds (Invoke-WithLoadingBox puts it there): every
+    # item in turn with its line and its step of the bar, then the closing step with its own line.  -NoPaint: without
+    # the DoEvents that lets the windows paint between two items.  An error ends the work and is kept in Failed.
+    param([switch]$NoPaint)
+    $lb = $script:Gui['LoadBox']; if (-not $lb) { return }
+    try {
+        $n = 0
+        foreach ($item in @($lb.Items)) {
+            $n++
+            $lb.Line.Text = ($lb.LineFormat -f $n, @($lb.Items).Count, $item)
+            if (-not $NoPaint) { [System.Windows.Forms.Application]::DoEvents() }
+            & $lb.Work $item
+            $lb.Bar.Value = [Math]::Min($n, [int]$lb.Bar.Maximum)
+        }
+        if ($lb.Then) {
+            $lb.Line.Text = [string]$lb.ThenText
+            if (-not $NoPaint) { [System.Windows.Forms.Application]::DoEvents() }
+            & $lb.Then
+            $lb.Bar.Value = [int]$lb.Bar.Maximum
+        }
+    } catch { $lb.Failed = $_ }
+}
+
+function Invoke-WithLoadingBox {
+    # Runs -Work once for every item of -Items behind a loading box that counts them off, then -Then (the repaint
+    # that reads what the work prepared) with the box still up.  The box's own Shown handler does the work
+    # (Invoke-LoadingBoxSteps): a DoEvents per item keeps both windows painting, and the window behind takes no click
+    # until the box closes.
+    #   -LineFormat   the line under the heading: {0} = the number of the item, {1} = how many, {2} = the item
+    #   -ThenText     the line while -Then runs
+    # While the box is up $script:Gui['Loading'] is set, and a repaint asked for meanwhile - by a timer, say - waits
+    # and runs once after the box has closed (Invoke-ConsoleRefresh).  -Work and -Then run from the box's handler:
+    # they read their item and the script's own state, never a local of the caller.
+    # Without the window on screen (before it shows, or never shown) the work runs as it stands, with no box.
+    param([string]$Title, [string]$Heading, [object[]]$Items = @(), [scriptblock]$Work, [string]$LineFormat = '{0} of {1}: {2}', [scriptblock]$Then = $null, [string]$ThenText = '')
+    $list = @($Items)
+    $form = $script:Gui['Form']
+    $onScreen = [bool]($form -and -not $form.IsDisposed -and $form.Visible)
+    if (-not $onScreen -or $script:Gui['Loading']) {
+        foreach ($item in $list) { & $Work $item }
+        if ($Then) { & $Then }
+        return
+    }
+    $steps = $list.Count; if ($Then) { $steps++ }
+    $st = New-LoadingBoxForm -Title $Title -Heading $Heading -Total $steps
+    $script:Gui['LoadBox'] = @{ Line = $st.Line; Bar = $st.Bar; Items = $list; Work = $Work; Then = $Then; LineFormat = $LineFormat; ThenText = $ThenText; Failed = $null }
+    $script:Gui['Loading'] = $true
+    # the work, once the box is painted; whatever happens the box closes and the window takes over
+    $st.Form.Add_Shown({ Invoke-LoadingBoxSteps; $this.Close() })
+    $failed = $null
+    try { [void]$st.Form.ShowDialog($form) }
+    finally {
+        if ($script:Gui['LoadBox']) { $failed = $script:Gui['LoadBox'].Failed }
+        $script:Gui.Remove('LoadBox'); $script:Gui['Loading'] = $false
+        $st.Form.Dispose()
+    }
+    if ($failed) { Write-PatchLog ("{0} failed: {1}" -f $Heading, (Get-ShortError $failed)) 'ERROR' }
+    if ($script:Gui['RefreshAfterLoading']) { $script:Gui['RefreshAfterLoading'] = $false; Invoke-ConsoleRefresh }
+}
+
 function Show-SavedResultsLoading {
     # The first open: the window is on screen with its lists and no results yet; this box in front of it says "Loading
     # last data" and counts the files off while Import-SavedResults reads state\servers\.  The box's own Shown handler
@@ -1193,22 +1542,10 @@ function Show-SavedResultsLoading {
     if ($total -eq 0) { $null = Import-SavedResults; return }
     Write-PatchLog ("Loading last data: {0} saved results file(s) in {1}" -f $total, $folder) 'INFO'
     Set-GuiStatus 'Loading last data ...'
-    $box = New-ToolkitDialogForm
-    $box.Text = 'Loading last data'; $box.FormBorderStyle = 'FixedDialog'; $box.ControlBox = $false
-    $box.MaximizeBox = $false; $box.MinimizeBox = $false; $box.ShowInTaskbar = $false; $box.StartPosition = 'CenterParent'
-    $box.ClientSize = New-Object System.Drawing.Size(480, 112); $box.Font = New-Object System.Drawing.Font('Segoe UI', 10)
-    $head = New-Object System.Windows.Forms.Label
-    $head.Text = 'Loading last data - the saved results of the last checks'; $head.AutoSize = $false
-    $head.Font = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold)
-    $head.Location = New-Object System.Drawing.Point(16, 14); $head.Size = New-Object System.Drawing.Size(448, 22)
-    $line = New-Object System.Windows.Forms.Label
-    $line.Text = ('{0} file(s) in {1}' -f $total, $folder); $line.AutoSize = $false; $line.AutoEllipsis = $true
-    $line.Location = New-Object System.Drawing.Point(16, 40); $line.Size = New-Object System.Drawing.Size(448, 22)
-    $bar = New-Object System.Windows.Forms.ProgressBar
-    $bar.Style = 'Continuous'; $bar.Minimum = 0; $bar.Maximum = $total; $bar.Value = 0
-    $bar.Location = New-Object System.Drawing.Point(16, 72); $bar.Size = New-Object System.Drawing.Size(448, 20)
-    $box.Controls.AddRange([System.Windows.Forms.Control[]]@($head, $line, $bar))
-    $script:Gui['LoadBox'] = @{ Line = $line; Bar = $bar }
+    $st = New-LoadingBoxForm -Title 'Loading last data' -Heading 'Loading last data - the saved results of the last checks' -Line ('{0} file(s) in {1}' -f $total, $folder) -Total $total
+    $box = $st.Form
+    $script:Gui['LoadBox'] = @{ Line = $st.Line; Bar = $st.Bar }
+    $script:Gui['Loading'] = $true   # a repaint a timer asks for waits: the one after the box takes it
     $box.Add_Shown({
         # the reading, once the box is painted; whatever happens the box closes and the window takes over
         try {
@@ -1224,7 +1561,7 @@ function Show-SavedResultsLoading {
         } catch { Write-PatchLog ("Loading last data failed: {0}" -f (Get-ShortError $_)) 'ERROR' }
         $this.Close()
     })
-    try { [void]$box.ShowDialog($script:Gui['Form']) } finally { $script:Gui.Remove('LoadBox'); $box.Dispose() }
+    try { [void]$box.ShowDialog($script:Gui['Form']) } finally { $script:Gui.Remove('LoadBox'); $script:Gui['Loading'] = $false; $script:Gui['RefreshAfterLoading'] = $false; $box.Dispose() }
     try { Invoke-ConsoleRefresh } catch { Write-PatchLog ("The repaint after loading last data failed: {0}" -f (Get-ShortError $_)) 'WARN' }
     Set-GuiStatus 'Ready.'
 }
@@ -1233,7 +1570,7 @@ function Show-SavedResultsLoading {
 #  Code Tour tab: the topics by part on the left, each topic as an HTML page on the right.
 # ---------------------------------------------------------------------
 function New-CodeTourTab {
-    # The menu on the left is a tree: one bold node per part (A-F), one node per topic with its whole title.
+    # The menu on the left is a tree: one bold node per part (CodeTourParts), one node per topic with its whole title.
     # The right side shows the topic as an HTML page (Get-CodeTourHtml): the explanation, the picture, the live source.
     param($Tabs)
     $tabTour = Register-ConsoleTab -Tabs $Tabs -Console 'Tour' -Text 'Code Tour'

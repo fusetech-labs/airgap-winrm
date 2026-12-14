@@ -29,8 +29,7 @@
 # ---------------------------------------------------------------------
 #  REVIEW RECORD  -  21-Patching-Analysis.ps1
 # ---------------------------------------------------------------------
-#  Added 2026-10-28 after the field test (see CODE-REVIEW.md).  Not yet
-#  independently reviewed.
+#  Added 2026-10-28 after the field test (see CODE-REVIEW.md).
 #  Full code review of version 2.4, 2026-12-03 (CR21, see CODE-REVIEW.md).
 #  Changed here: with CR21-29, the next step of "refused because another
 #  update had left a reboot pending" no longer names a Settings box that
@@ -144,7 +143,9 @@ $script:RemoteFailureAnalysisScript = {
     } catch { if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*') { $errors += 'System log: ' + $_.Exception.Message } }
 
     # 6. Trellix Solidcore: its own log (every denied execution and write with the process and the feature that denied
-    #    it; update mode begin / end), then whatever McAfee / Trellix / Solidcore / the toolkit wrote to the event logs
+    #    it; update mode begin / end), then whatever the security products (McAfee, Trellix, Solidcore, Endpoint
+    #    Security, Defender, CrowdStrike, SentinelOne, Carbon Black) and the toolkit wrote to the Application and
+    #    System logs
     $solid = @(); $solidNote = ''; $solidPath = ''
     foreach ($p in @("$env:ProgramData\McAfee\Solidcore\Logs\solidcore.log", "$env:ProgramData\Trellix\Solidcore\Logs\solidcore.log", "$env:ProgramFiles\McAfee\Solidcore\Logs\solidcore.log")) { if (-not $solidPath -and (Test-Path -LiteralPath $p)) { $solidPath = $p } }
     if ($solidPath) {
@@ -271,7 +272,7 @@ function Get-FailureFindings {
     foreach ($g in @(@($Result.DismLines) | Group-Object { ($_ -split '\|')[0] })) {
         $lines = @($g.Group | ForEach-Object { ($_ -split '\|', 2)[1] })
         $codes = @($lines | ForEach-Object { Get-ServicingCodeText -Text $_ } | Where-Object { $_ } | Select-Object -Unique)
-        & $add 'Amber' 'The tool''s run (DISM log)' ('{0}: {1} error line(s){2}' -f $g.Name, $lines.Count, $(if ($codes.Count -gt 0) { ' - ' + ($codes -join '; ') } else { '' })) ($lines[-1]) 'The whole log is C:\PatchStaging\<this file> on the server.'
+        & $add 'Amber' 'The tool''s run (DISM log)' ('{0}: {1} error line(s){2}' -f $g.Name, $lines.Count, $(if ($codes.Count -gt 0) { ' - ' + ($codes -join '; ') } else { '' })) ($lines[-1]) 'The whole log is C:\WinRMToolkit\<this file> on the server.'
     }
     # C. the Setup log: a package that reached the Installed state and later failed was rolled back; a failure in the
     #    first minutes after a boot is the pending operations failing

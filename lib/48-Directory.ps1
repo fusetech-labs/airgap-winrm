@@ -21,12 +21,10 @@
 #  Security check with its ISM control.  A read that failed is Amber with the reason, never a pass.
 # ---------------------------------------------------------------------
 #  REVIEW RECORD  -  48-Directory.ps1
-#  New 2026-11-18 (owner's ask: a domain controller and domain health and security check without the Active
-#  Directory module, working from the local copy on a domain controller that refuses WinRM).  The account sweeps
-#  read every user and computer object of the domain once: on a large domain they take time, and a security
-#  monitor may report them as directory enumeration - they come from the domain controller itself.
-#  Field test needed: a domain controller over WinRM and from its local copy, a read-only domain controller, a
-#  forest with a certification authority, a server in another language (dcdiag's text is translated).
+#  New 2026-11-18: a domain controller and domain health and security check without the Active Directory module,
+#  working from the local copy on a domain controller that refuses WinRM.  The account sweeps read every user and
+#  computer object of the domain once: on a large domain they take time, and a security monitor may report them as
+#  directory enumeration - they come from the domain controller itself.
 #  ---------------------------------------------------------------------
 #  HUMAN REVIEW  (fill in by hand and keep it in the file)
 #  Reviewer   : ______cf________________________   Date : ___19-11-2026________
@@ -762,7 +760,7 @@ $script:DirectoryListTest = {
 }
 
 # ---------------------------------------------------------------------
-#  HEALTH: THE DOMAIN CONTROLLER (H-AD-01..06) AND THE DOMAIN (H-AD-07..10)
+#  HEALTH: THE DOMAIN CONTROLLER (H-AD-01..05) AND THE DOMAIN (H-AD-06..10)
 # ---------------------------------------------------------------------
 New-Check -Id 'H-AD-01' -Console 'Health' -Group 'Domain controller' -Title 'dcdiag: every test passes' -Severity 'High' -Needs 'Directory' -Applies 'dc' `
     -Why 'dcdiag is the directory''s own test of a domain controller: that it is advertised, that its services, its replication, its SYSVOL and its role holders answer. A domain controller that fails one logs users on late or not at all.' `
@@ -1266,7 +1264,7 @@ New-DirectoryListCheck 'SEC-AD-29' 'No password in Group Policy Preferences' @('
     'Delete the preference item (or the whole GPO folder it is in) and change the password it held, everywhere that password is used. Local administrator passwords belong to Windows LAPS.'
 
 # ---------------------------------------------------------------------
-#  SECURITY: THE FOREST'S CERTIFICATE TEMPLATES (SEC-AD-30..31), judged on the PDC emulator of the root domain
+#  SECURITY: THE FOREST'S CERTIFICATE TEMPLATES (SEC-AD-30..33), judged on the PDC emulator of the root domain
 # ---------------------------------------------------------------------
 New-Check -Id 'SEC-AD-30' -Console 'Security' -Group 'Domain' -Title 'No certificate template lets the requester name the subject of a logon certificate' -Ism 'ISM-1945', 'ISM-1948' -Severity 'High' -Needs 'Directory' -Applies 'forest' `
     -Why 'A published template that lets the requester supply the subject, issues certificates good for logon, needs no approval and is open to every account gives each of them a certificate in the name of a domain administrator.' `

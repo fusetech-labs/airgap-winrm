@@ -3,7 +3,7 @@
 #  Airgap WinRM Toolkit  -  Copyright Fusetech
 #  SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # ---------------------------------------------------------------------
-#  One page, eight boxes, saved together with "Save settings":
+#  One page, eleven boxes, saved together with "Save settings":
 #    1. Before any change: the pre-action confirmations - which products
 #       are in use here (VMware, Trellix Solidcore, Airlock, any other step), so
 #       which Yes/No pop-ups come before every install and removal.
@@ -11,14 +11,20 @@
 #       be filled in, and per action: change record required / or a
 #       maintenance activity / not recorded.
 #    3. The running log: command and reasoning lines, size, log retention.
-#    4. Warnings and safety limits.
-#    5. The Software console: its timeout, and how many packages it shows
+#    4. Saved results: whether they are kept, when "Last checked" turns
+#       amber and red, and how long they stay.
+#    5. Warnings and safety limits.
+#    6. The Software console: its timeout, and how many packages it shows
 #       at once (a big library).
-#    6. The Commands console: how long a command may run, how much of each
+#    7. The Commands console: how long a command may run, how much of each
 #       answer is kept, and whether a command that may change a server also
 #       asks the pre-action confirmations.
-#    7. Health warning thresholds (Group Policy refresh included).
-#    8. The Security console: how far back the GPO impact checks look.
+#    8. Health warning thresholds (Group Policy refresh included).
+#    9. The Security console: the limits for accounts and the domain, and
+#       how far back the GPO impact checks look.
+#   10. The Networks console: how long readings stay, and the ranges that
+#       are used inside.
+#   11. The Shared Links console: when a licence counts as ending soon.
 #  lib\12-Settings.ps1 checks and saves the values (settings\settings.json)
 #  and logs every change with who made it.  Save shows the changes first
 #  and says which of them weaken a safeguard.  Nothing here talks to a
@@ -354,9 +360,9 @@ function New-SettingsConsole {
     foreach ($a in $script:ChangeActions.Keys) { [void]$pg.Rows.Add([object[]]@($a, $script:ChangePolicyNames['Required'], $script:ChangeActions[$a])) }
     $script:Gui['SettingsPolicyGrid'] = $pg
 
-    # ---- 3 to 5: the simple values, two to a line ----
+    # ---- 3 to 11: the simple values, a box per section, two to a line ----
     $y = 608
-    foreach ($sec in @(@('Log', 'The running log and the log files'), @('Results', 'Saved results: every console remembers its last check'), @('Safety', 'Warnings and safety limits'), @('Software', 'The Software console'), @('Commands', 'The Commands console'), @('Health', 'Health warning thresholds (Health console)'), @('Security', 'The Security console: GPO recommendations'))) {
+    foreach ($sec in @(@('Log', 'The running log and the log files'), @('Results', 'Saved results: every console remembers its last check'), @('Safety', 'Warnings and safety limits'), @('Software', 'The Software console'), @('Commands', 'The Commands console'), @('Health', 'Health warning thresholds (Health console)'), @('Security', 'The Security console: GPO recommendations'), @('Networks', 'The Networks console'), @('SharedLinks', 'The Shared Links console'))) {
         $specs = @($script:SettingSpecs | Where-Object { $_.Section -eq $sec[0] })
         $box = New-SettingsBox -Body $body -Title $sec[1] -Y $y -Height (26 + [math]::Ceiling((Get-SettingRowSlots -Specs $specs) / 2) * 30 + 8)
         $null = Add-SettingRows -Box $box -Specs $specs
@@ -374,7 +380,7 @@ function New-SettingsConsole {
     $toolbar.Controls.Add((New-GuiButton -Text 'Undo unsaved changes' -X 143 -Y 8 -W 165 -H 34 -ReadOnly -Tip 'The page shows the settings in use again' -OnClick { Invoke-GuiAction -Name 'Undo settings changes' -ReadOnly -Action { Set-SettingsForm -Values (Get-SettingsLive) } }))
     $toolbar.Controls.Add((New-GuiButton -Text 'Restore defaults...' -X 313 -Y 8 -W 140 -H 34 -Tip 'Fills the page with the defaults; saved only with Save settings' -OnClick { Invoke-GuiAction -Name 'Restore default settings' -Action { Restore-SettingsDefaults } }))
     $toolbar.Controls.Add((New-GuiButton -Text 'Open settings folder' -X 458 -Y 8 -W 150 -H 34 -ReadOnly -Tip 'settings\ in Explorer' -OnClick {
-        Invoke-GuiAction -Name 'Open settings folder' -ReadOnly -Action {
+        Invoke-GuiAction -Name 'Open settings folder' -NoRepaint -ReadOnly -Action {
             $folder = Split-Path -Path $script:Config.SettingsFile -Parent
             if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder -Force | Out-Null }
             Start-Process -FilePath 'explorer.exe' -ArgumentList ('"{0}"' -f $folder)

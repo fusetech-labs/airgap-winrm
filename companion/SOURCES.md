@@ -113,10 +113,11 @@ of every file in `library-manifest.json` and `CHECKSUMS.txt` for the check on th
 | Npcap | `https://npcap.com/dist/npcap-<ver>.exe` | Nothing published | Nmap Software LLC | In the catalogue, switched off, see below |
 | Notepad++ (x64 MSI or EXE) | GitHub `notepad-plus-plus/notepad-plus-plus`, `.../releases/latest` | Release asset `npp.<ver>.checksums.sha256` (with a `.sig`), a `.sig` per installer, and the GitHub asset digest | NOTEPAD++ | In the catalogue: hash checked |
 | Firefox ESR (x64 MSI) | `https://product-details.mozilla.org/1.0/firefox_versions.json` (`FIREFOX_ESR`); files under `https://archive.mozilla.org/pub/firefox/releases/<ver>esr/` | `SHA256SUMS` and `SHA512SUMS` in the release folder, with `SHA256SUMS.asc` (PGP) | Mozilla Corporation | In the catalogue: the version from Mozilla's list, the link from a template, hash checked |
+| 7-Zip (x64 MSI) | The download page `https://www.7-zip.org/download.html` links every file on the author's GitHub releases (`ip7z/7zip`); the tool reads `https://api.github.com/repos/ip7z/7zip/releases/latest` | SHA256 `digest` per release asset in the GitHub API (releases from 25.00 on); 7-zip.org itself publishes no hash | None: the installers carry no signature | In the catalogue since 2026-12-14, not ticked: marked `Unsigned`, kept on the published SHA256 alone, see below |
 
 Every row except Npcap and VMware Tools has a vendor-published SHA256, and every one of those matched the
-downloaded file. All eleven installers tested carry a valid, time-stamped Authenticode signature. Section 6 has the
-evidence.
+downloaded file. All eleven installers tested on 2026-11-11 carry a valid, time-stamped Authenticode signature; the
+two 7-Zip installers tested on 2026-12-14 carry none. Section 6 has the evidence.
 
 ### Notes that change what to do
 
@@ -141,6 +142,15 @@ evidence.
 * **Notepad++: take the installer from the GitHub release**, with its checksum file, not from the program's own
   updater. In early 2026 the project reported that its update traffic had been redirected through its former
   hosting provider during 2025. (Background knowledge, not re-checked today.)
+* **7-Zip: the installers are not signed.** On 2026-12-14 the download page of 7-zip.org offered 26.06 (2026-11-06)
+  and linked every file on the author's GitHub releases (`ip7z/7zip`); the same files also lie on
+  `https://www.7-zip.org/a/`, byte for byte. Neither the `.msi` nor the `.exe` carries an Authenticode signature, and
+  7-zip.org publishes no hash: the SHA256 `digest` GitHub lists for each file of a release is the only published
+  value. The catalogue entry is therefore marked `Unsigned`: its file is kept when that SHA256 matches and deleted
+  when none is published, and a file that does carry a signature must carry a valid one. The file and its SHA256
+  come from the same place, the author's GitHub releases, so a match shows that the download is the file of that
+  release, not who made it. The entry is not ticked for that reason. The WinRM toolkit installs the file only from a
+  package registered with the tick *Allow it unsigned* of its Register form.
 * **PGP signatures are not checked.** PuTTY, Wireshark, Firefox and Notepad++ sign their checksum files with PGP.
   Windows PowerShell has no PGP, so the tool relies on the checksum file arriving over HTTPS from the vendor's own
   host, plus the Authenticode signer. Checking the PGP signature would need `gpg.exe` beside the tool.
@@ -228,8 +238,10 @@ Still open:
 ## 5. The catalogue entries and their real run
 
 The entries are in `data\products.psd1`: Edge, PuTTY, WinSCP, Wireshark, Notepad++ and Firefox ESR switched on,
-OpenSSH switched off (the in-box one is the supported one), Npcap switched off with the licence reason, Splunk
-Universal Forwarder by hand. `Folder` must match the WinRM toolkit's package folder.
+OpenSSH switched off (the in-box one is the supported one), Npcap switched off with the licence reason, 7-Zip
+switched off (its installers are not signed; added 2026-12-14), Splunk Universal Forwarder by hand. `Folder` must
+match the WinRM toolkit's package folder. Management Studio's installer is an entry too, switched off (added
+2026-12-14): it is not a package the WinRM toolkit installs, and section 8 says why.
 
 Changed on 2026-11-16: OpenSSH was switched on until then; and PuTTY's index was the `sha256sums` file on
 `the.earth.li`, now it is the team's download page (section 2). The link the page gives is the one the run below
@@ -312,3 +324,97 @@ A Nessus Agent entry failed the same trial: the index adapter built the link bes
 
 The Wireshark certificate had expired on 2026-09-25; the signature is valid because it carries a time stamp from
 before that date.
+
+Added on 2026-12-14: 7-Zip 26.06. Each file was fetched from the GitHub release and from `https://www.7-zip.org/a/`,
+and the two copies were the same.
+
+| File | Version read from the file | SHA256 of the download | Published hash | Signature |
+|---|---|---|---|---|
+| 7z2606-x64.msi | 26.06.00.0 | `6dc822569e777d9a3ecd5ffcbc22b55600af87e6c5d9810a64e8566cf5a4af9f` | matches (GitHub digest) | NotSigned |
+| 7z2606-x64.exe | 26.06 | `9b697f65ecc2d9b0152f5ee96d72dde522a7827690349d9307935dacf40f42ec` | matches (GitHub digest) | NotSigned |
+
+The `.msi` names its product "7-Zip 26.06 (x64 edition)" and its manufacturer Igor Pavlov. A run of the catalogue
+entry into a scratch library fetched the `.msi` (1.9 MB) and recorded what was checked as *size; SHA256 published by
+the source; not signed by its vendor*; a second check found the file in the library already.
+
+## 7. What Microsoft says of an update (Security Update Guide), checked 2026-12-13
+
+Read live with Windows PowerShell 5.1 over TLS 1.2, the way the tool asks. Only pages were read.
+
+| Asked | Answer |
+|---|---|
+| `https://api.msrc.microsoft.com/cvrf/v3.0/updates` | The list of documents, about 55 KB of JSON: `value[]` with `ID` (`2026-Dec`), `InitialReleaseDate`, `CurrentReleaseDate` and `CvrfUrl`. `CurrentReleaseDate` changes whenever Microsoft revises the document. |
+| `https://api.msrc.microsoft.com/cvrf/v3.0/cvrf/2026-Dec` with `Accept: application/json` | The month's document, about 22 MB of JSON (XML without the header). `ProductTree.FullProductName[]` names the products (`ProductID`, `Value`); `Vulnerability[]` holds one entry per CVE. |
+
+What the tool reads from a vulnerability:
+
+* `Remediations[]` with `Type` 2 and `SubType` *Security Update*: `Description.Value` is the KB number, `FixedBuild` the
+  build the update brings (`10.0.20348.6016`), `ProductID` the products it is for. *Security Hotpatch Update*,
+  *Servicing Stack Update* and *Monthly Rollup* are other kinds and are left.
+* `Threats[]` with `Type` 3: the severity (`Description.Value`: *Critical*, *Important* ...) for the listed products.
+  `Type` 1 carries the exploit status as text (`Publicly Disclosed:No;Exploited:Yes;...`), for the vulnerability as a whole.
+
+What the run of 2026-12-13 found, for builds 14393, 17763, 20348 and 26100:
+
+* December had two cumulative updates per build: the monthly release of 2026-12-08 and an out-of-band release of
+  2026-12-10. The document names both; the second fixes one vulnerability, rated Critical and reported as exploited.
+  The first fixes several hundred per build (576 to 748), 48 to 65 of them rated Critical, none reported as exploited.
+* A month's document also lists the fixes of earlier months again, so the day of release is not taken from it: it is
+  the Update Catalog's date of the update, matched by KB number.
+* October and November each had a later cumulative update in the catalogue (classification *Updates*) that the
+  document does not name. Such an update gets no entry; it is noted as not listed, with the document's
+  `CurrentReleaseDate`, so the document is not fetched again for it.
+* Timing on the toolkit PC: 16 updates of 4 builds from three documents in 42 seconds; parsing one document takes
+  about 2 seconds and 360 MB of memory. A second run asks the list only (1 second).
+
+Known limits:
+
+* Only Windows cumulative updates are rated (`Ratings = $true` in `data\products.psd1`). .NET Framework updates and
+  the software entries are not looked up.
+* The severity counted is the one given for a Windows Server product of the build. The exploit status is Microsoft's,
+  as the document says it on the day it is read (`Rated` in the file).
+
+## 8. SQL Server Management Studio: an offline updater, looked for on 2026-12-14
+
+Asked: an offline updater for SQL Server Management Studio (SSMS) that the companion can fetch for patching. Read
+on Microsoft's pages and download hosts; the stub installer (6 MB) was fetched to read its signature. Nothing was
+run.
+
+| Question | What Microsoft's pages and files say |
+|---|---|
+| Which SSMS gets fixes | Only the newest release. The support policy lists 22.13.0 with *Full support* and 21.6.17, 20.2.1 and 19.3 as *Upgrade*. 22.13.0 is of 2026-12-08; the release history lists 29 releases of version 22 since 22.0 of 2025-11-11, 27 of them in 2026. |
+| How SSMS 22 is installed | By the Visual Studio Installer. `https://aka.ms/ssms/22/release/vs_SSMS.exe` is a stub of 6.0 MB that fetches the rest; the install page says "There's no standalone MSI". The stub is signed by Microsoft Corporation, its product version is 22.13.0, and its SHA256 is the value in the download address the link leads to. |
+| Offline | A *layout*: on a PC with internet `vs_SSMS.exe --layout <folder> --lang en-US` downloads every package into a folder, and run again it brings the folder to the newest release. The folder is carried across. There `vs_SSMS.exe --noWeb` installs from it, and `vs_SSMS.exe update --noWeb --quiet --wait --norestart` updates an installation. |
+| Permissions | Microsoft's pages ask for a command prompt with administrator privileges to create a layout, and for administrator permissions to install or update. |
+| What an offline install expects | Microsoft's signing certificates known to the machine (the layout brings them in its `Certificates` folder; without them "the installer fails silently"), and the Visual C++ v14 Redistributable, x86 and x64. Later updates expect the layout at the path it was installed from. |
+| The newest version, for a program to read | `https://aka.ms/ssms/22/release/channel`: a signed list in JSON with `productDisplayVersion` (22.13.0), the build (22.13.12503.80) and the address of the package catalogue, which gives a SHA256 for every file. It sends no CORS header, so a browser page may not read it. |
+| The size of a layout | Worked out from that catalogue, English and x64: about 1.2 GB in some 300 files for the core, about 2.3 GB in some 380 files with every optional workload. An estimate: no layout was built. |
+| The Microsoft Update Catalog | Lists SSMS 17.0 to 20.2.1, each as one file. Nothing for 21 or 22. |
+| The last installer in one file | 20.2.1 of 2025-04-08: `SSMS-Setup-ENU.exe`, 473 MB, `https://go.microsoft.com/fwlink/?linkid=2313753&clcid=0x409`. It gets no fixes any more. |
+| Windows Server | SSMS 22 names Server 2019, 2022 and 2025. Server 2016 is not in its list. |
+
+What follows:
+
+* **There is no offline updater for the SSMS that is patched, as a file.** The offline route is the layout, and a new
+  release means bringing the layout up to date and carrying it across again.
+* **The Download Toolkit fetches the installer, not the product** (the entry `SSMS`, not ticked; added 2026-12-14).
+  It reads the newest release from the channel list, fetches `vs_SSMS.exe` from the link of the install page, checks
+  its size and its signature and keeps it as `vs_SSMS-<version>.exe`: the link's own file name is the same for every
+  release (`FileName` in `data\products.psd1`). No hash is published for the file. Its SHA256 was the value in the
+  download address on the day it was read, but Microsoft's pages do not say so, and the tool does not use it.
+* **Building the layout stays with a person.** The tool keeps single files that it checks and never runs, as an
+  ordinary user. A layout is made by running Microsoft's installer, with administrator permissions by Microsoft's
+  account of it. Building the folder from the package catalogue without that installer was considered and left:
+  what the installer expects of a layout folder is not published, so such a folder could not be shown to be right.
+* **The WinRM toolkit installs one installer file per package.** A layout is a folder, so SSMS 22 is not a package
+  it can register as it stands, and no package form of its own was made for one product.
+* **The simple companion** keeps its row for Management Studio and links Microsoft's page for the layout (*Offline
+  layout*). The version of a `vs_SSMS.exe` is read from inside the file by *Check a file*; a page may not read the
+  channel list, so the newest version is typed in from the link.
+* SSMS 20.2.1 would fit both tools as they are - one installer file - but it is the installer of April 2025 and
+  gets no fixes, so it is not in the product list.
+
+A run of the entry on 2026-12-14, into a scratch library: the channel list named 22.13.0; `vs_SSMS.exe` was fetched
+(6,033,416 bytes, SHA256 `0c82e77b64c6837337f70e07d1ee84eb39ca0e234b6bd110710334342a096c1c`) and "checked: size; no
+hash published by the source; signed by Microsoft Corporation"; it was kept as `vs_SSMS-22.13.0.exe`, its version
+read from inside the file as 22.13.0, and a second check found it in the library already. The file was not run.

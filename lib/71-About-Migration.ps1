@@ -5,8 +5,8 @@
 # ---------------------------------------------------------------------
 #  A new version arrives as a folder of its own.  What a site built up in the folder of the version before - its
 #  server lists, the patch library, the software library, the security profile and tailoring, the SOE standards,
-#  the settings, the saved results, the change log - is brought across here: "Migrate from a previous version..."
-#  on the About tab.
+#  the settings, the applications and the links the team keeps, the saved results, the change log - is brought
+#  across here: "Migrate from a previous version..." on the About tab.
 #    * The previous folder is only READ.  Nothing in it is changed, moved or deleted: going back stays possible.
 #    * Nothing of it is run.  Its version comes from the TEXT of its lib\01-Config.ps1 (parsed), its data files are
 #      read as data.  No script and no file of lib\ is ever copied.
@@ -16,8 +16,11 @@
 #    * What this version does with such data it does again, on the copy: patch files and installers are vetted by
 #      THIS version (the previous version's vetting is not taken over), lists, settings, tailoring and SOE standards
 #      go through this version's own readers, saved results through its own merge.  The report says what that found.
-#    * No server is called.  What needs the servers - checking those whose results an older version collected - is
-#      listed at the end, for the administrator to start from the consoles.
+#    * One step goes to the servers, and only after a Yes and a change record: where the previous version kept
+#      another folder on them (C:\PatchStaging before 2.5), Remove-OldToolkitFolder - the command of the Commands
+#      tab - moves its records into the folder of this version and deletes it (Invoke-MigrationServerFolder).
+#      Nothing else calls a server.  What else needs the servers - checking those whose results an older version
+#      collected - is listed at the end, for the administrator to start from the consoles.
 # ---------------------------------------------------------------------
 #  REVIEW RECORD  -  71-About-Migration.ps1
 #  New 2026-12-03 (version 2.4).
@@ -29,6 +32,11 @@
 #  is not carried over; CR21-25 the report is written whatever breaks off after the copy; CR21-26 no script in any
 #  walk, package entries compared by case, a stale vetting note removed first; CR21-30 a folder whose version cannot
 #  be read, or is no version number, is refused - it was taken for an older one.
+#  Version 2.5: each administrator's list of accounts (settings\accounts\, names only) comes across as files, and so
+#  do the settings of the tasks of Task Scheduler (settings\tasks.json).
+#  2026-12-15 (CR38): the folder on the servers has another name from 2.5 on.  After the copy, a Yes and a change
+#  record, Remove-OldToolkitFolder runs on the servers of the lists; the report says what became of the folder, by
+#  outcome.  The value itself is no longer a line of "Left for the administrator".
 #  ---------------------------------------------------------------------
 #  HUMAN REVIEW  (fill in by hand and keep it in the file)
 #  Reviewer   : ___cf___________________________   Date : ______4-12-26________
@@ -363,7 +371,7 @@ function Get-MigrationSoftwareItems {
 function Get-MigrationSecurityItems {
     param($Paths, $Target)
     $items = @()
-    foreach ($name in 'profile.json', 'tailoring.json') {
+    foreach ($name in 'profile.json', 'tailoring.json', 'essentials-ratings.json') {
         $from = Join-Path $Paths.Security $name
         if (-not (Test-Path -LiteralPath $from -PathType Leaf)) { continue }
         $it = Get-MigrationFileItem -Step 'Security' -From $from -To (Join-Path $Target.Security $name)
@@ -380,6 +388,7 @@ function Get-MigrationSecurityItems {
                 $note = ('{0} rule(s)' -f $rules.Count)
                 if ($unknown -gt 0) { $note += ('; {0} name a check this version does not have' -f $unknown) }
             }
+            elseif ($name -eq 'essentials-ratings.json') { $note = ('{0} rating(s)' -f @($doc.ratings | Where-Object { $_ }).Count) }
             $it.'What differs' = (@([string]$it.'What differs', $note) | Where-Object { $_ }) -join ': '
         }
         $items += $it
@@ -432,8 +441,9 @@ function Get-MigrationSettingsPlan {
 
 function Get-MigrationSettingsItems {
     # The settings (taken through this version's own rules and writer - Get-MigrationSettingsPlan - not as a file), the
-    # list of packages the Software console shows, and the install runs the previous version still notes as open: a
-    # status check here records how they ended.  Never spoke.json: that file makes a copy a copy for a server.
+    # list of packages the Software console shows, what the team keeps on the Networks and Shared Links tabs, and the
+    # install runs the previous version still notes as open: a status check here records how they ended.  Never
+    # spoke.json: that file makes a copy a copy for a server.
     param($Paths, $Target)
     $items = @()
     $from = Join-Path $Paths.Settings 'settings.json'
@@ -456,7 +466,38 @@ function Get-MigrationSettingsItems {
     }
     $shown = Join-Path $Paths.Settings 'software-shown.json'
     if (Test-Path -LiteralPath $shown -PathType Leaf) { $items += Get-MigrationFileItem -Step 'Settings' -From $shown -To (Join-Path $Target.Settings 'software-shown.json') }
-    $runs = Read-MigrationJson -Path (Join-Path $Paths.Settings 'patch-runs.json')
+    # what the team keeps on the Networks and Shared Links tabs and in Task Scheduler, to where this copy keeps it.  A
+    # file that is not JSON is offered without a tick: this version would show it as empty, and a good file here is not
+    # replaced by it unasked
+    foreach ($kind in 'Applications', 'Portals', 'Tasks') {
+        $name = $kind.ToLowerInvariant() + '.json'
+        $team = Join-Path $Paths.Settings $name
+        if (-not (Test-Path -LiteralPath $team -PathType Leaf)) { continue }
+        $it = Get-MigrationFileItem -Step 'Settings' -From $team -To (Get-TeamFilePath -Kind $kind) -Item $name
+        if ($it.State -ne 'Same') {
+            $doc = Read-MigrationJson -Path $team
+            $said = ''
+            if (-not $doc) { $said = 'not readable as JSON - this version would show it as empty'; $it.Tick = $false }
+            elseif ($kind -eq 'Applications') { $said = ('{0} application(s)' -f @($doc.Applications | Where-Object { $_ }).Count) }
+            elseif ($kind -eq 'Tasks') { $said = ('the settings of {0} task(s)' -f $(if ($doc.Tasks) { @($doc.Tasks.PSObject.Properties).Count } else { 0 })) }
+            else { $said = ('{0} link(s)' -f @($doc.Portals | Where-Object { $_ }).Count) }
+            $it.'What differs' = (@([string]$it.'What differs', $said) | Where-Object { $_ }) -join ': '
+        }
+        $items += $it
+    }
+    # each administrator's list of accounts (05-WinRM.ps1): a file each, names only - never a password.  One that is not
+    # JSON is offered without a tick, as above
+    foreach ($f in @(Get-ChildItem -LiteralPath (Join-Path $Paths.Settings 'accounts') -Filter '*.json' -File -ErrorAction SilentlyContinue | Sort-Object Name)) {
+        $it = Get-MigrationFileItem -Step 'Settings' -From $f.FullName -To (Join-Path (Join-Path $Target.Settings 'accounts') $f.Name) -Item ('accounts\' + $f.Name)
+        if ($it.State -ne 'Same') {
+            $doc = Read-MigrationJson -Path $f.FullName
+            $said = $(if ($doc) { '{0} account(s)' -f @($doc.Accounts | Where-Object { $_ }).Count } else { 'not readable as JSON - this version would show the list as empty' })
+            if (-not $doc) { $it.Tick = $false }
+            $it.'What differs' = (@([string]$it.'What differs', $said) | Where-Object { $_ }) -join ': '
+        }
+        $items += $it
+    }
+    $runs =Read-MigrationJson -Path (Join-Path $Paths.Settings 'patch-runs.json')
     if ($runs) {
         $open = @($runs.PSObject.Properties | Where-Object { $_.Value -and $_.Value.PSObject.Properties['Server'] -and $_.Value.Server })
         if ($open.Count -gt 0) {
@@ -606,7 +647,7 @@ function Get-MigrationPlan {
         @{ Key = 'Lists'; Title = 'Server lists'; Items = @(Get-MigrationListItems -Paths $paths -Target $target) }
         @{ Key = 'Patches'; Title = 'Patch library'; Items = @(Get-MigrationPatchItems -Paths $paths -Target $target) }
         @{ Key = 'Software'; Title = 'Software library'; Items = @(Get-MigrationSoftwareItems -Paths $paths -Target $target) }
-        @{ Key = 'Security'; Title = 'Security profile and tailoring'; Items = @(Get-MigrationSecurityItems -Paths $paths -Target $target) }
+        @{ Key = 'Security'; Title = 'Security profile, tailoring and ratings'; Items = @(Get-MigrationSecurityItems -Paths $paths -Target $target) }
         @{ Key = 'Soe'; Title = 'SOE standards'; Items = @(Get-MigrationSoeItems -Paths $paths -Target $target) }
         @{ Key = 'Settings'; Title = 'Settings and open install runs'; Items = @(Get-MigrationSettingsItems -Paths $paths -Target $target) }
         @{ Key = 'Results'; Title = 'Saved results'; Items = @(Get-MigrationResultsItems -Paths $paths -Target $target) }
@@ -763,7 +804,8 @@ function Merge-MigrationChangeLog {
     # the merged text is worked out first and then written through ONE handle that shares the file with nobody - and
     # only when the file is still as long as it was when it was read.  A row another window added meanwhile makes it
     # longer: then it is read and merged again, so that row is never written over.  (The caller keeps a copy of the
-    # file as it was before this is called.)  Returns how many records came; THROWS when nothing was written.
+    # file as it was before this is called.)  Returns how many records came (0: every record was here already);
+    # THROWS when the file kept growing through five rounds and nothing could be written.
     param([string]$From, [string]$To)
     $theirs = @(Get-MigrationChangeRows -Path $From)
     $enc = New-Object System.Text.UTF8Encoding $true
@@ -828,6 +870,7 @@ function Invoke-MigrationItem {
             if (Copy-MigrationFile -From $Entry.From -To $Entry.To -KeptAs $keptAs -Tick $tick) { $Row.Outcome = 'Replaced'; $Row.Note = 'what was here is kept: ' + $keptAs; $Run.Replaced++ }
             if ($Entry.Step -eq 'Security') { Clear-JsonCache }
             if ((Split-Path -Path $Entry.To -Leaf) -ieq 'software-shown.json') { $script:SoftwareShown = $null }
+            if ($script:TeamFiles) { $script:TeamFiles.Remove([string]$Entry.To) }   # a team file is read again from the bytes that came
         }
         'package' {
             # the catalogue as it was, once, before the first entry goes in
@@ -912,7 +955,7 @@ function Invoke-Migration {
     $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
     $run = [pscustomobject]@{ Source = $Source; Target = $target; Stamp = $stamp; Started = (Get-Date); Kept = (Join-Path $target.Kept $stamp)
                               Rows = @(); Done = @(); Findings = @(); Todo = @(); Left = @(); Replaced = 0; Failed = 0
-                              Settings = $null; OpenRuns = @(); CatalogueKept = ''; Html = ''; Report = '' }
+                              Settings = $null; OpenRuns = @(); CatalogueKept = ''; ServerFolder = $null; Html = ''; Report = '' }
     $ticked = @(Get-MigrationTicked -Steps $Steps)
     $titles = @{}; foreach ($s in @($Steps)) { $titles[[string]$s.Key] = [string]$s.Title }
     $version = [string]$Source.Version; if (-not $version) { $version = 'not readable' }
@@ -1091,7 +1134,7 @@ function Invoke-MigrationRerun {
         } catch { $rows += New-MigrationFinding -Result 'Not read' -Area 'Software library' -Item 'software\' -Detail (Get-ShortError $_) -Light 'Red' }
     }
 
-    # security: the profile and the tailoring as this version reads them
+    # security: the profile, the tailoring and the ASD Essentials ratings as this version reads them
     foreach ($i in @($done | Where-Object { $_.Step -eq 'Security' })) {
         $leaf = Split-Path -Path $i.To -Leaf
         Clear-JsonCache
@@ -1100,7 +1143,15 @@ function Invoke-MigrationRerun {
             if (-not (Read-MigrationJson -Path $i.To)) { $rows += New-MigrationFinding -Result 'Not read' -Area 'Security' -Item $leaf -Detail 'this version cannot read the file as JSON: its own defaults are in use in its place' -Light 'Red'; continue }
             if ($leaf -ieq 'profile.json') {
                 $p = Get-SecurityProfile
-                $rows += New-MigrationFinding -Result 'Read' -Area 'Security' -Item $leaf -Detail ('classification {0}, Essential Eight target {1}' -f $p.classification, $p.maturityTarget)
+                $rows += New-MigrationFinding -Result 'Read' -Area 'Security' -Item $leaf -Detail ('classification {0}, framework {1}, Essential Eight target {2}' -f $p.classification, $script:SecurityFrameworks[(Get-SecurityFramework -SecurityProfile $p)], $p.maturityTarget)
+                continue
+            }
+            if ($leaf -ieq 'essentials-ratings.json') {
+                # a rating for a domain or an action this version's ASD Essentials data does not have is not taken
+                $inFile = @((Read-MigrationJson -Path $i.To).ratings | Where-Object { $_ }).Count
+                $taken = @((Get-EssentialsRatings).Keys).Count
+                $rows += New-MigrationFinding -Result 'Read' -Area 'Security' -Item $leaf -Detail ('{0} rating(s) of ASD Essentials actions' -f $taken)
+                if ($inFile -gt $taken) { $rows += New-MigrationFinding -Result 'Not taken' -Area 'Security' -Item $leaf -Detail ('{0} rating(s) name a domain, an action or a rating this version does not have' -f ($inFile - $taken)) -Light 'Amber' }
                 continue
             }
             $rules = @((Get-SecurityTailoring).rules | Where-Object { $_ })
@@ -1139,6 +1190,36 @@ function Invoke-MigrationRerun {
         foreach ($x in @($plan.Notes)) { $rows += New-MigrationFinding -Result 'Worth knowing' -Area 'Settings' -Item 'settings.json' -Detail ([string]$x) -Light 'Amber' }
     }
 
+    # the team's files as this version reads them: the applications of the Networks tab, the links of the Shared Links
+    # tab, the settings of the tasks of Task Scheduler
+    foreach ($kind in 'Applications', 'Portals', 'Tasks') {
+        $path = Get-TeamFilePath -Kind $kind
+        $i = @($done | Where-Object { $_.Kind -eq 'file' -and [string]$_.To -ieq $path })[0]
+        if (-not $i) { continue }
+        $leaf = Split-Path -Path $path -Leaf
+        try {
+            if (-not (Read-MigrationJson -Path $path)) {
+                $rows += New-MigrationFinding -Result 'Not read' -Area 'Settings' -Item $leaf -Light 'Red' -Detail $(if ($kind -eq 'Tasks') { 'this version cannot read the file as JSON: Task Scheduler shows its defaults' } else { 'this version cannot read the file as JSON: the tab shows nothing from it' })
+                continue
+            }
+            if ($kind -eq 'Applications') {
+                $apps = @(Get-SavedApplications)
+                $servers = @(foreach ($g in @($script:Groups)) { @($g.Servers) })
+                $gone = @(Get-UniqueNames @(foreach ($a in $apps) { @($a.Servers | Where-Object { $servers -notcontains $_ }) }))
+                $rows += New-MigrationFinding -Result 'Read' -Area 'Settings' -Item $leaf -Detail ('{0} application(s)' -f $apps.Count)
+                if ($gone.Count -gt 0) { $rows += New-MigrationFinding -Result 'No such server' -Area 'Settings' -Item $leaf -Detail ('applications name {0} server(s) that no list here names: {1}' -f $gone.Count, (Format-MigrationNames -Names $gone)) -Light 'Amber' }
+            } elseif ($kind -eq 'Tasks') {
+                $told = @(foreach ($oneTask in @(Get-TaskCatalogue)) { '{0}: sends to {1}' -f $oneTask.Name, (Get-TaskTargetText -Settings (Get-TaskSettings -TaskId $oneTask.Id)) })
+                $rows += New-MigrationFinding -Result 'Read' -Area 'Settings' -Item $leaf -Detail ($told -join '; ')
+            } else {
+                $links = @(Get-SavedPortals)
+                $unfit = @($links | Where-Object { Test-PortalAddress -Address $_.Url } | ForEach-Object { [string]$_.Name })
+                $rows += New-MigrationFinding -Result 'Read' -Area 'Settings' -Item $leaf -Detail ('{0} link(s)' -f $links.Count)
+                if ($unfit.Count -gt 0) { $rows += New-MigrationFinding -Result 'Not opened' -Area 'Settings' -Item $leaf -Detail ('{0} link(s) hold no web address this version opens: {1}' -f $unfit.Count, (Format-MigrationNames -Names $unfit)) -Light 'Amber' }
+            }
+        } catch { $rows += New-MigrationFinding -Result 'Not read' -Area 'Settings' -Item $leaf -Detail (Get-ShortError $_) -Light 'Red' }
+    }
+
     if (@($done | Where-Object { $_.Kind -eq 'results' }).Count -gt 0 -and -not $script:Config.KeepResults) {
         $rows += New-MigrationFinding -Result 'This window only' -Area 'Saved results' -Item 'state\servers' -Detail 'keeping the results is switched off on the Settings tab: what was taken in is gone when this window closes' -Light 'Amber'
     }
@@ -1163,7 +1244,8 @@ function Get-MigrationTodo {
     $there = $Run.Source.Config
     $here = @{}
     try { $here = Read-ToolkitConfigText -Path (Join-Path $Run.Target.Root 'lib\01-Config.ps1') } catch { $here = @{} }
-    $skip = @('ToolVersion', 'ToolName') + @($script:SettingSpecs | ForEach-Object { [string]$_.Key })
+    # RemoteStaging: the folder on the servers has a step of its own (Invoke-MigrationServerFolder)
+    $skip = @('ToolVersion', 'ToolName', 'RemoteStaging') + @($script:SettingSpecs | ForEach-Object { [string]$_.Key })
     $changed = @(foreach ($k in @(@($there.Keys) | Sort-Object)) { if ($skip -notcontains $k -and $here.ContainsKey($k) -and [string]$there[$k] -cne [string]$here[$k]) { '{0} (there {1}, here {2})' -f $k, $there[$k], $here[$k] } })
     if ($changed.Count -gt 0) { $todo += ('lib\01-Config.ps1 differs from the previous version''s in {0} value(s) the Settings tab does not hold: {1} - a change made by hand there has to be made here again; a default this version changed needs nothing' -f $changed.Count, ($changed -join '; ')) }
 
@@ -1216,6 +1298,149 @@ function Get-MigrationTodo {
 }
 
 # ---------------------------------------------------------------------
+#  THE SERVERS: the folder a version before this one kept there
+# ---------------------------------------------------------------------
+function Get-MigrationServerFolder {
+    # The toolkit's folder on the servers, there and here, from the two lib\01-Config.ps1 (the previous one as text).
+    # Returns There, Here, Known (the folder Remove-OldToolkitFolder gives up) and Offer: the previous version kept
+    # the folder that command knows, and this copy keeps another.
+    param($Source)
+    $there = ''; if ($Source -and $Source.Config) { $there = ([string]$Source.Config['RemoteStaging']).Trim().TrimEnd('\') }
+    $here = ([string]$script:Config.RemoteStaging).Trim().TrimEnd('\')
+    $known = ([string]$script:Config.RemoteStagingBefore).Trim().TrimEnd('\')
+    return [pscustomobject]@{ There = $there; Here = $here; Known = $known; Offer = [bool]($there -and $known -and $there -ieq $known -and $there -ine $here) }
+}
+
+function Get-MigrationFolderOutcome {
+    # What one server answered to Remove-OldToolkitFolder: Kind (the outcome in a word or two), Detail (why, where it
+    # was not done), Light, and Task - a task of Task Scheduler there still starts from the old folder.
+    # -Marked: the server is marked "winrm: no", so nothing was sent to it.
+    param($Result, [switch]$Marked)
+    $o = [ordered]@{ Kind = 'Failed'; Detail = ''; Light = 'Red'; Task = $false }
+    if (-not $Result) {
+        $o.Kind = 'Not called'; $o.Light = 'Amber'
+        $o.Detail = $(if ($Marked) { 'marked "winrm: no" in its list: nothing is sent to it from here' } else { 'nothing was sent to it' })
+        return [pscustomobject]$o
+    }
+    if ($Result.PSObject.Properties['MayHaveRun'] -and $Result.MayHaveRun) { $o.Kind = 'No answer in time'; $o.Detail = ('the command may have run there, partly or wholly: {0}' -f $Result.Error); return [pscustomobject]$o }
+    if (-not $Result.Reachable) { $o.Kind = 'No answer'; $o.Light = 'Amber'; $o.Detail = [string]$Result.Error; return [pscustomobject]$o }
+    $said = [string]$Result.Output; $failed = [string]$Result.Failed
+    $o.Task = ($said -match '(?m)^WARNING: the task \\WinRMToolkitTasks\\')
+    if ($failed -match '(?s)^not done - .+? is in use: (.+)$') { $o.Kind = 'In use'; $o.Light = 'Amber'; $o.Detail = $Matches[1].Trim() }
+    elseif ($failed -match '(?s)^not done - (.+)$') { $o.Kind = 'Not done'; $o.Light = 'Amber'; $o.Detail = $Matches[1].Trim() }
+    elseif ($failed) { $o.Detail = $failed }
+    elseif ($said -match '^Nothing to do:') { $o.Kind = 'No old folder'; $o.Light = 'Grey' }
+    elseif ($said -match '^Left in part:') {
+        $o.Kind = 'Left in part'; $o.Light = 'Amber'
+        $o.Detail = [string](@($said -split "`r?`n" | Where-Object { $_ -match '^ERROR: ' } | Select-Object -First 1) -replace '^ERROR: ', '')
+    }
+    elseif ($said -match '^Removed:') { $o.Kind = 'Removed'; $o.Light = 'Green' }
+    else { $o.Detail = [string]$Result.Result }
+    return [pscustomobject]$o
+}
+
+function Get-MigrationFolderRows {
+    # The answers of the servers by outcome - one row for each outcome, however many servers gave it: how many, which
+    # (the first twelve by name) and, where it was not done, what the first of them said.
+    # $Answers: Server, Outcome (Get-MigrationFolderOutcome).
+    param([object[]]$Answers)
+    $rows = @()
+    foreach ($kind in 'Removed', 'No old folder', 'In use', 'Not done', 'Left in part', 'Failed', 'No answer in time', 'No answer', 'Not called') {
+        $of = @($Answers | Where-Object { $_.Outcome.Kind -eq $kind })
+        if ($of.Count -eq 0) { continue }
+        $note = ''
+        $first = @($of | Where-Object { $_.Outcome.Detail } | Select-Object -First 1)
+        if ($first.Count -gt 0) { $note = [string]$first[0].Outcome.Detail; if ($of.Count -gt 1) { $note = '{0}: {1}' -f $first[0].Server, $note } }
+        $rows += [pscustomobject]@{ Outcome = $kind; Servers = $of.Count; Which = (Format-MigrationNames -Names @($of | ForEach-Object { [string]$_.Server })); Note = $note; Light = [string]$of[0].Outcome.Light }
+    }
+    return $rows
+}
+
+function Invoke-MigrationServerFolder {
+    # The one step of a migration that goes to the servers, and only after a Yes and a change record.  Where the
+    # previous version kept the folder Remove-OldToolkitFolder knows and this copy keeps another, that command is run
+    # on every server of the lists, the way the Commands tab runs it: recorded on each server, one row per server in
+    # the change log, every answer in the output pane of the Commands tab.  The run gets ServerFolder - the answers by
+    # outcome, for the report - and a line of "Left for the administrator" for whatever is not done: answered No, no
+    # change record, a server that was busy or did not answer, a task of Task Scheduler that starts from the old
+    # folder.
+    param($Run)
+    $f = Get-MigrationServerFolder -Source $Run.Source
+    $text = 'Remove-OldToolkitFolder'
+    $where = 'Commands tab, cheat sheet, "The folder of a version before 2.5"'
+    $state = [pscustomobject]@{ There = $f.There; Here = $f.Here; Servers = 0; Ran = $false; Change = ''; Rows = @(); Note = '' }
+    $todo = @()
+    if (-not $f.There) {
+        $todo += ('the folder the previous version kept on the servers could not be read from its lib\01-Config.ps1: where it was {0}, {1} moves its records into {2} and deletes it ({3})' -f $f.Known, $text, $f.Here, $where)
+    } elseif ($f.There -ieq $f.Here) {
+        return
+    } elseif (-not $f.Offer) {
+        $todo += ('the previous version kept its folder on the servers at {0} (RemoteStaging in its lib\01-Config.ps1); this copy keeps {1}, and {2} knows {3} only: what is in {0} on the servers stays there' -f $f.There, $f.Here, $text, $f.Known)
+    } else {
+        $groups = @($script:Groups | Where-Object { @($_.Servers).Count -gt 0 })
+        $servers = @(Get-UniqueNames @(foreach ($g in $groups) { @($g.Servers) }))
+        $state.Servers = $servers.Count
+        if ($servers.Count -eq 0) {
+            $todo += ('the previous version kept its folder on the servers at {0}, and the lists of this copy name no server: {1} moves its records into {2} and deletes it ({3})' -f $f.There, $text, $f.Here, $where)
+        } else {
+            $stays = ('{0} stays on the servers of the lists ({1}): {2} moves its records into {3} and deletes it ({4})' -f $f.There, $servers.Count, $text, $f.Here, $where)
+            $shown = @($groups | Select-Object -First 12 | ForEach-Object { '    {0}  ({1})' -f $_.Name, @($_.Servers).Count })
+            if ($groups.Count -gt 12) { $shown += ('    and {0} more list(s)' -f ($groups.Count - 12)) }
+            $ask = "The previous version kept its folder on the servers at {0}.  This version keeps {1}.`n`n{2} moves the records of the old folder - the change log, run and result files, logs - into the new one, and deletes the old folder with what was staged in it.  It is not done on a server where a run of the toolkit is going.`n`n{3} server(s) in {4} list(s):`n{5}`n`nRun it on them now?  A change record is asked for next.`n`nNo: nothing is sent to a server, and the command stays in the cheat sheet of the Commands tab." -f $f.There, $f.Here, $text, $servers.Count, $groups.Count, ($shown -join "`n")
+            Set-GuiStatus ('The folder of the previous version on the servers: {0} ...' -f $f.There)
+            $answer = Show-PatcherMessage -Title 'Migrate from a previous version - the folder on the servers' -Buttons 'YesNo' -Icon 'Warning' -Default 'Button2' -Text $ask
+            $action = 'Command (may change)'
+            $rec = $null
+            if ($answer -ne 'Yes') {
+                Write-PatchLog ('MIGRATION: {0} not run on the servers - {1} answered {2}' -f $text, (Get-OperatorIdentity), $answer) 'WARN'
+                $todo += $stays
+            } else {
+                $rec = Request-ChangeRecord -Action $action -Servers $servers -Items $text
+                if (-not $rec) {
+                    Write-PatchLog ('MIGRATION: {0} not run on the servers - no change record was given' -f $text) 'WARN'
+                    $todo += $stays
+                } elseif ($script:Config.CommandAskSafety -and -not (Confirm-SafetyChecks -Servers $servers -Activity 'The command')) {
+                    Write-ChangeLog -Record $rec -Server $servers -Action $action -Item $text -Result 'aborted at the safety checks'
+                    $todo += $stays
+                    $rec = $null
+                }
+            }
+            if ($rec) {
+                Write-ChangeLog -Record $rec -Server $servers -Action $action -Item $text -Result 'approved - starting'
+                $marked = @(Get-RemoteDisabledServers -Names $servers)
+                $rows = @(Invoke-ServerCommand -Text $text -Servers $servers -Change $rec)
+                $answers = @(foreach ($r in $rows) {
+                    $o = Get-MigrationFolderOutcome -Result $r.Result -Marked:($marked -contains [string]$r.Server)
+                    $told = $(if ($r.Result) { Get-CommandResultText -Result $r.Result } else { 'not called - ' + $o.Detail })
+                    Write-ChangeLog -Record $rec -Server $r.Server -Action $action -Item $text -Result $told
+                    [pscustomobject]@{ Server = [string]$r.Server; Outcome = $o }
+                })
+                $state.Ran = $true
+                $state.Change = [string](Format-ChangeText $rec)
+                $state.Rows = @(Get-MigrationFolderRows -Answers $answers)
+                $state.Note = ('{0}, change {1}: the records go to {2}.  One row for each server is in the change log.' -f $text, $state.Change, $f.Here)
+                $left = @($answers | Where-Object { $_.Outcome.Kind -notin 'Removed', 'No old folder' })
+                $tasks = @($answers | Where-Object { $_.Outcome.Task })
+                $level = 'OK'; if ($left.Count -gt 0) { $level = 'WARN' }
+                Write-PatchLog ('MIGRATION: {0} on {1} server(s): {2}' -f $text, $servers.Count, (@($state.Rows | ForEach-Object { '{0} {1}' -f $_.Servers, $_.Outcome }) -join ', ')) $level
+                if ($left.Count -gt 0) { $todo += ('{0} is still on {1} server(s), or may be ({2}): run {3} on them from the Commands tab - where a run of the toolkit was going, when it is over' -f $f.There, $left.Count, (Format-MigrationNames -Names @($left | ForEach-Object { [string]$_.Server })), $text) }
+                if ($tasks.Count -gt 0) { $todo += ('{0} server(s) have a task of Task Scheduler that starts from {1} ({2}): it does not run until it is deployed again - Commands tab, Task Scheduler: Deploy and start' -f $tasks.Count, $f.There, (Format-MigrationNames -Names @($tasks | ForEach-Object { [string]$_.Server }))) }
+                try { Show-CommandRun -Text $text -Rows $rows -Risk (Get-CommandRisk -Text $text) -Change $rec }
+                catch { Write-PatchLog ('The answers of the servers were not shown on the Commands tab: {0}' -f (Get-ShortError $_)) 'WARN' }
+            }
+        }
+    }
+    $Run | Add-Member -NotePropertyName ServerFolder -NotePropertyValue $state -Force
+    foreach ($t in $todo) { Write-PatchLog ('   to do: ' + $t) 'INFO' }
+    $Run.Todo = @($Run.Todo) + @($todo)
+    # the report again, with this step in it: the same file as before
+    try {
+        $Run.Html = New-MigrationReportHtml -Run $Run
+        $Run.Report = Save-MigrationReport -Run $Run
+    } catch { Write-PatchLog ("The migration report could not be written again: {0}" -f (Get-ShortError $_)) 'WARN' }
+}
+
+# ---------------------------------------------------------------------
 #  THE REPORT
 # ---------------------------------------------------------------------
 function New-MigrationReportHtml {
@@ -1230,6 +1455,8 @@ function New-MigrationReportHtml {
     if ($Run.Failed -gt 0) { $facts += , @('Failed', [string]$Run.Failed) }
     $sections = @()
     $sections += @{ Heading = 'Left for the administrator'; Lines = @($Run.Todo) }
+    $onServers = $null; if ($Run.PSObject.Properties['ServerFolder']) { $onServers = $Run.ServerFolder }
+    if ($onServers -and @($onServers.Rows).Count -gt 0) { $sections += @{ Heading = 'The previous folder on the servers, by outcome'; Note = [string]$onServers.Note; Rows = @($onServers.Rows); Columns = @('Outcome', 'Servers', 'Which', 'Note'); NoWrap = @('Outcome', 'Servers'); SoftBreak = @('Which', 'Note') } }
     if (@($Run.Findings).Count -gt 0) { $sections += @{ Heading = 'Read again by this version'; Rows = @($Run.Findings); Columns = @('Result', 'Area', 'Item', 'Detail'); NoWrap = @('Result', 'Area'); SoftBreak = @('Item', 'Detail') } }
     $sections += @{ Heading = 'Brought across'; Rows = @($Run.Rows); Columns = @('Outcome', 'Step', 'Item', 'Note'); NoWrap = @('Outcome', 'Step'); SoftBreak = @('Item', 'Note') }
     if (@($Run.Left).Count -gt 0) { $sections += @{ Heading = 'Not ticked: as it is here'; Rows = @($Run.Left); Columns = @('Compared', 'Step', 'Item', 'What differs'); NoWrap = @('Compared', 'Step'); SoftBreak = @('Item') } }
@@ -1495,6 +1722,27 @@ function Get-MigrationItemDetails {
             $sections += @{ Heading = 'The rules of the previous version'; Rows = $rows; Columns = @('Check', 'Scope', 'Action', 'Review', 'In this version'); NoWrap = @('Check', 'Review') }
         }
     }
+    elseif ($Entry.Step -eq 'Settings' -and [string]$Entry.Item -in 'applications.json', 'portals.json' -and $Entry.State -ne 'Same') {
+        $doc = Read-MigrationJson -Path ([string]$Entry.From)
+        if ($doc -and [string]$Entry.Item -eq 'applications.json') {
+            $rows = @(@($doc.Applications | Where-Object { $_ }) | ForEach-Object { [pscustomobject]@{ Application = [string]$_.Name; Servers = ((@($_.Servers) | Where-Object { $_ }) -join ', '); Changed = [string]$_.Changed; By = [string]$_.ChangedBy } })
+            $sections += @{ Heading = 'The applications of the previous version'; Rows = $rows; Columns = @('Application', 'Servers', 'Changed', 'By'); NoWrap = @('Changed') }
+        }
+        elseif ($doc) {
+            $rows = @(@($doc.Portals | Where-Object { $_ }) | ForEach-Object { [pscustomobject]@{ Link = [string]$_.Name; Category = [string]$_.Category; Address = [string]$_.Url; Changed = [string]$_.Changed; By = [string]$_.ChangedBy } })
+            $sections += @{ Heading = 'The links of the previous version'; Rows = $rows; Columns = @('Link', 'Category', 'Address', 'Changed', 'By'); NoWrap = @('Changed'); SoftBreak = @('Address') }
+        }
+    }
+    elseif ($Entry.Step -eq 'Settings' -and [string]$Entry.Item -eq 'tasks.json' -and $Entry.State -ne 'Same') {
+        $doc = Read-MigrationJson -Path ([string]$Entry.From)
+        if ($doc -and $doc.Tasks) {
+            $rows = @(@($doc.Tasks.PSObject.Properties) | ForEach-Object {
+                $ticks = 'as the data file has them'
+                if ($null -ne $_.Value.Categories) { $ticks = ('{0} ticked' -f @($_.Value.Categories).Count) }
+                [pscustomobject]@{ Task = [string]$_.Name; 'Sends to' = (Get-TaskTargetText -Settings $_.Value); Categories = $ticks; Saved = [string]$doc.Saved; By = [string]$doc.SavedBy } })
+            $sections += @{ Heading = 'The task settings of the previous version'; Rows = $rows; Columns = @('Task', 'Sends to', 'Categories', 'Saved', 'By'); NoWrap = @('Saved') }
+        }
+    }
     return @{ Facts = $facts; Sections = $sections }
 }
 
@@ -1546,7 +1794,8 @@ function Start-MigrationCopy {
 
 function Complete-MigrationInWindow {
     # After a copy: the lists, the libraries and the saved results are read again the way Reload reads them, the
-    # Settings page shows what is in use now, every console judges again when it is next shown - and the report opens
+    # Settings page shows what is in use now, every console judges again when it is next shown, the folder a version
+    # before this one kept on the servers is dealt with (asked first) - and the report opens
     param($Run)
     Set-GuiStatus 'Reading the lists, the libraries and the saved results again ...'
     if ($Run.Settings) {
@@ -1558,6 +1807,8 @@ function Complete-MigrationInWindow {
     # the report opens whatever the reading says: what was brought across is on disk either way
     try { Initialize-ToolkitData }
     catch { Write-PatchLog ("After the migration the lists and libraries were not read again: {0} - press Reload lists + patches" -f (Get-ShortError $_)) 'ERROR' }
+    try { Invoke-MigrationServerFolder -Run $Run }
+    catch { Write-PatchLog ("The folder of the previous version on the servers was not dealt with: {0} - Remove-OldToolkitFolder is in the cheat sheet of the Commands tab" -f (Get-ShortError $_)) 'ERROR' }
     if ($Run.Html) { Show-DetailsWindow -Title 'Migration from a previous version' -Html ([string]$Run.Html) }
 }
 

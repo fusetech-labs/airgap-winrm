@@ -25,7 +25,7 @@ $script:DefaultLibraryFolder = $(if ($script:BesideToolkit) { $script:CompanionP
 $script:Config = @{
     # ---- Identity ----
     ToolName       = 'Airgap Download Toolkit'     # banner, window title, reports
-    ToolVersion    = '1.1'
+    ToolVersion    = '1.2'
     CompanionOf    = 'Airgap WinRM Toolkit'        # the toolkit whose library this tool keeps
     SourceUrl      = 'https://github.com/fusetech-labs/airgap-winrm'   # the About tab shows it to copy
     Author         = 'rumblecipher'
@@ -42,6 +42,7 @@ $script:Config = @{
     LastRunFile    = $(if ($script:LastRunFileOverride) { $script:LastRunFileOverride } else { Join-Path $script:RootFolder 'settings\last-run.json' })
     ManifestName   = 'library-manifest.json'   # in the library folder: every file the tool put there, with its hashes and where it came from
     ChecksumsName  = 'CHECKSUMS.txt'           # in the library folder: "sha256  relative path" per file, for a check by hand on the other side
+    RatingsName    = 'update-ratings.json'     # in patches\ of the library: what the vendor says of each Windows cumulative update (lib\08-Ratings.ps1)
 
     # ---- Patch types = sub-folders of patches\ (the WinRM toolkit's layout) ----
     PatchTypes     = [ordered]@{ Windows = 'install'; DotNet = 'install' }
@@ -54,23 +55,25 @@ $script:Config = @{
 
     # =================================================================
     #  DEFAULTS the Settings tab can change ($script:SettingSpecs in lib\12-Settings.ps1)
+    #  A key marked "here only" is not on the tab.
     # =================================================================
     # ---- The library ----
     KeepPrevious         = 0       # older files of a product kept beside the newest (0 = the latest only; the WinRM toolkit shows every file as a column)
     RequireValidSignature = $true  # a download must be Authenticode-signed by one of its product's signers, else it is deleted and the row is red
-    VerifyEveryStart     = $true   # the hashes of the library are checked again at every start (a file changed or truncated since is flagged)
+    VerifyEveryStart     = $true   # the hashes of the library are checked again at every run of Check and download (an unattended run always does): a file changed or truncated since is flagged
 
     # ---- Downloads ----
     DownloadTimeoutMin   = 60      # one file still downloading after this long is given up (the whole download, from the request to the last byte)
-    DownloadRetries      = 2       # ... and tried again this many times
+    DownloadRetries      = 2       # a download or a page read that fails for a moment (a dropped connection, no answer in time) is tried again this many times; one given up for the time limit is not
     MaxDownloadMB        = 4096    # a file the source says is bigger than this is refused (a wrong link, an ISO)
     UseSystemProxy       = $true   # the proxy Windows is configured with (Internet Options), with the logged-on user's credentials
     CatalogMonthsBack    = 3       # the Update Catalog is searched for this month, then earlier months, until a cumulative update is found
-    UserAgent            = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AirgapDownloadToolkit'
+    UpdateRatings        = $true   # Microsoft's Security Update Guide is read for the month's Windows cumulative updates: how many vulnerabilities each fixes, how many are rated critical, how many are reported as exploited (lib\08-Ratings.ps1)
+    UserAgent            = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AirgapDownloadToolkit'   # here only
 
     # ---- The scheduled task (Schedule tab; the task runs this script with -Unattended) ----
-    TaskName             = 'Airgap Download Toolkit'
-    TaskFolder           = '\WinRMToolkit\'
+    TaskName             = 'Airgap Download Toolkit'   # here only
+    TaskFolder           = '\WinRMToolkit\'            # here only
     TaskTime             = '03:00'     # HH:mm, local time
     TaskDays             = 'Daily'     # Daily, or a weekday name (Monday ...) for once a week
     TaskLogon            = 'Interactive'   # Interactive = runs while the operator is logged on, with the full session, and needs no extra right; S4U = runs whether or not logged on, no password stored (no network drives, no proxy that asks for a password), but Windows gives it only to an account that may log on as a batch job
@@ -87,6 +90,10 @@ $script:Config = @{
     # =================================================================
     CatalogUrl           = 'https://www.catalog.update.microsoft.com'
     VMwareToolsUrl       = 'https://packages.vmware.com/tools/'
+    SecurityGuideUrl     = 'https://api.msrc.microsoft.com/cvrf/v3.0'   # Microsoft's Security Update Guide as data: /updates lists its documents, /cvrf/2026-Dec is one month
+    SecurityGuidePage    = 'https://msrc.microsoft.com/update-guide'    # the same guide as a page a person opens
+    RatingsMonthsBack    = 2       # the update ratings: this many months before the newest are read too, the first time
+    RatingsKeepMonths    = 13      # ... and an entry older than this many months is dropped from the file
     CatalogStaleDays     = 3       # this many days after Patch Tuesday the month's cumulative update must be in the catalogue; a check that still finds only an older month marks the row Stale
     ReleaseInfoUrl       = 'https://learn.microsoft.com/en-us/windows/release-health/windows-server-release-info'   # Microsoft's own list of every release, named when a row is Stale
 }
@@ -97,6 +104,7 @@ $script:Gui          = @{}
 $script:Candidates   = @{}     # product id|target -> the candidate found by the last check (Get-ProductCandidates)
 $script:Checked      = @{}     # product id|target -> when it was last checked, and the error if the check failed
 $script:Results      = @{}     # product id|target#file name -> what the last download, or check of a hand-placed file, of that candidate came to
+$script:CatalogMonth = @{}     # product id|target -> the newest month the last check found in the Update Catalog, and its cumulative updates (lib\08-Ratings.ps1)
 $script:LibraryCache = $null   # Get-LibraryFiles: the files of the library, keyed on the folder listing
 $script:PreGuiLines  = @()
 $script:LogFileBroken = ''; $script:LogFileBrokenShown = $false

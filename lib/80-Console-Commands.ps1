@@ -19,6 +19,12 @@
 #    refused      a restart (the Reboot button does that, with its checks)
 #                 and commands that wait for someone at the server's screen
 #  The cheat sheet is data\command-cheatsheet.psd1.
+#  A command of the toolkit's own - Remove-OldToolkitFolder, which gives up
+#  the folder a version before 2.5 kept on a server - is no command of
+#  Windows: its definition goes to the server with it (Get-CommandOwnText).
+#  "Task Scheduler..." on the toolbar opens the window that puts a script
+#  of the toolkit on servers as a scheduled task; the servers are ticked
+#  in that window (81-Commands-Tasks.ps1).
 # ---------------------------------------------------------------------
 #  REVIEW RECORD  -  80-Console-Commands.ps1
 #  New 2026-10-22.  RemoteCommandScript runs ON the servers: the typed
@@ -26,6 +32,13 @@
 #  Get-CommandRisk is a guard rail, not a sandbox: it lets through as
 #  read-only only what it can show to be read-only, and everything else
 #  waits for a change record and a confirmation.
+#  2026-12-15 (CR38, see CODE-REVIEW.md): Remove-OldToolkitFolder, the one
+#  command of the toolkit's own.  RemoteOldFolderScript runs ON the servers
+#  and deletes a folder there: the folder versions before 2.5 kept, never
+#  one given by the operator, never through a link, never while in use.
+#  Review of the comments before release, 2026-12-15 (CR40, see
+#  CODE-REVIEW.md).  Changed here: CR40-03 a server marked "winrm: no" is
+#  said to be so in the output and the change log (Get-CommandResultText).
 #  ---------------------------------------------------------------------
 #  HUMAN REVIEW  (fill in by hand and keep it in the file)
 #  Reviewer   : _____cf_________________________   Date : __30-10-2026____________
@@ -165,6 +178,11 @@ $script:CommandWmiValueParameters = @('Filter', 'Property', 'ComputerName', 'Nam
 # (Get-CommandCheatSheet)
 $script:CommandPlaceholderPattern = '(?i)<[a-z][a-z0-9 _-]{0,30}>'
 $script:CommandPlaceholderWords = @('name', 'path', 'id', 'folder', 'file', 'text', 'host', 'port')
+# commands of the toolkit's own: no command of Windows, each sent to the server with its definition (Get-CommandOwnText).
+# Every one may change a server; the text says what it does, where another command says why it is not read-only
+$script:CommandOwn = [ordered]@{
+    'Remove-OldToolkitFolder' = 'Remove-OldToolkitFolder (a command of this toolkit) moves the records of a version before 2.5 into the folder this version keeps on the server, and deletes the old folder'
+}
 
 function Get-CommandTypeKey {
     # A type name as the lists above hold it: lower case, without "System." ([System.String] and [string] are one type).
@@ -380,6 +398,7 @@ function Get-CommandRisk {
         if ($script:CommandRefused.ContainsKey($base)) { $refused.Add(('{0}: {1}' -f $shown, $script:CommandRefused[$base])); continue }   # by path too (C:\Windows\System32\shutdown.exe)
         if ($resolved -match '^[A-Za-z]+-[A-Za-z0-9]+$') {
             # a PowerShell command (Verb-Noun)
+            if ($script:CommandOwn.Contains($resolved)) { $why.Add([string]$script:CommandOwn[$resolved]); continue }
             if ($script:CommandNotReadOnly.ContainsKey($resolved)) { $why.Add($script:CommandNotReadOnly[$resolved]); continue }
             $verb = ($resolved -split '-')[0]
             if ($script:CommandReadOnlyVerbs -notcontains $verb -and $script:CommandReadOnlyNames -notcontains $resolved) { $why.Add(('{0} is not a command that only reads' -f $shown)); continue }
@@ -562,13 +581,196 @@ function Get-CommandRisk {
 }
 
 # ---------------------------------------------------------------------
+#  RUNS ON THE SERVER as the command Remove-OldToolkitFolder.  A version before 2.5 kept the toolkit's files on a
+#  server in $Old; this version keeps them in $New.  The records of $Old go to $New - change-log.txt in front of
+#  the one that is there, and from the root, software\ and tasks\<task>\ every *.log and every run-*.txt,
+#  result-*.txt and task-*.txt - and $Old is deleted with what is left in it: staged files, what a run unpacked,
+#  the files of a task.  Returns lines of text, the outcome first; a refusal is thrown and begins "not done".
+#  Refused: $Old is $New, holds it or lies in it; $Old is a folder of Windows, lies in one or holds one; $Old is
+#  a link; a one-shot task of the toolkit that starts from $Old runs or has not run yet; a program whose command
+#  line names $Old runs.  A program from $Old\tasks does not count: a task that Task Scheduler put there stops
+#  working when its files go, and the answer names it.  With a link inside $Old the records are moved and the
+#  folder stays.
+# ---------------------------------------------------------------------
+$script:RemoteOldFolderScript = {
+    param([string]$Old, [string]$New, [string]$StagingScript)
+    $ErrorActionPreference = 'Stop'
+    $oldRoot = ([string]$Old).Trim().TrimEnd('\'); $newRoot = ([string]$New).Trim().TrimEnd('\')
+    $anyCase = [System.StringComparison]::OrdinalIgnoreCase
+    if ($oldRoot -notmatch '^[A-Za-z]:\\[^\\]' -or $newRoot -notmatch '^[A-Za-z]:\\[^\\]') { throw 'not done - each of the two folders has to be a folder on a drive of the server' }
+    if (($newRoot + '\').StartsWith($oldRoot + '\', $anyCase) -or ($oldRoot + '\').StartsWith($newRoot + '\', $anyCase)) { throw ('not done - {0} is the folder this toolkit uses on the servers, or lies in it or around it' -f $oldRoot) }
+    # never a folder of Windows, whatever the two values say: the Windows folder and the program folders with all
+    # that is in them, the folder of program data and the folder of the profiles themselves - or one that holds any
+    $system = @($env:SystemRoot, $env:ProgramFiles, ${env:ProgramFiles(x86)} | Where-Object { $_ })
+    $shared = @($env:ProgramData, $(if ($env:PUBLIC) { Split-Path -Path $env:PUBLIC -Parent }) | Where-Object { $_ })
+    foreach ($w in @($system) + @($shared)) {
+        $k = ([string]$w).Trim().TrimEnd('\')
+        $holds = ($k + '\').StartsWith($oldRoot + '\', $anyCase)
+        $within = ($system -contains $w) -and ($oldRoot + '\').StartsWith($k + '\', $anyCase)
+        if ($holds -or $within) { throw ('not done - {0} is a folder of Windows, lies in one or holds one' -f $oldRoot) }
+    }
+    if (-not (Test-Path -LiteralPath $oldRoot)) { return ('Nothing to do: there is no {0} on this server' -f $oldRoot) }
+    $top = Get-Item -LiteralPath $oldRoot -Force
+    if (-not $top.PSIsContainer) { throw ('not done - {0} is a file, not a folder' -f $oldRoot) }
+    if ($top.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { throw ('not done - {0} is a junction or a symbolic link' -f $oldRoot) }
+    $namesOld = { param([string]$Words) ([string]$Words).IndexOf($oldRoot + '\', $anyCase) -ge 0 }
+
+    # in use: a one-shot task of the toolkit that starts from the old folder and runs, or has not had its turn ...
+    $busy = @()
+    $oneShots = @()
+    try { $oneShots = @(Get-ScheduledTask -TaskPath '\WinRMToolkit\' -ErrorAction Stop) }
+    catch { if ([string]$_.CategoryInfo.Category -ne 'ObjectNotFound') { throw ('not done - the tasks of the toolkit could not be read: {0}' -f $_.Exception.Message) } }
+    foreach ($t in $oneShots) {
+        $starts = (@($t.Actions | ForEach-Object { [string]$_.Execute + ' ' + [string]$_.Arguments }) -join ' ')
+        if (-not (& $namesOld $starts)) { continue }
+        $last = '?'; try { $last = [string]($t | Get-ScheduledTaskInfo -ErrorAction Stop).LastTaskResult } catch { }
+        # 267009: it runs; 267011: it has not run yet
+        if ([string]$t.State -in 'Running', 'Queued' -or $last -in '267009', '267011', '?') { $busy += ('task {0} ({1})' -f $t.TaskName, $(if ($last -eq '267011') { 'has not run yet' } else { [string]$t.State })) }
+    }
+    # ... and a program whose command line names it (dism.exe with its log there, an installer started from it)
+    $programs = @()
+    try { $programs = @(Get-CimInstance -ClassName Win32_Process -ErrorAction Stop | Where-Object { $_.CommandLine }) }
+    catch { throw ('not done - the programs that run on the server could not be read: {0}' -f $_.Exception.Message) }
+    foreach ($p in $programs) {
+        $line = [string]$p.CommandLine
+        if ((& $namesOld $line) -and $line.IndexOf($oldRoot + '\tasks\', $anyCase) -lt 0) { $busy += ('{0} (process {1})' -f $p.Name, $p.ProcessId) }
+    }
+    if ($busy.Count -gt 0) { throw ('not done - {0} is in use: {1}' -f $oldRoot, ($busy -join ', ')) }
+
+    # what the folder holds.  A link is never followed: deleting through one would reach what it points to
+    $files = New-Object System.Collections.Generic.List[object]
+    $links = New-Object System.Collections.Generic.List[string]
+    $walk = New-Object System.Collections.Generic.Stack[string]
+    $walk.Push($oldRoot)
+    while ($walk.Count -gt 0) {
+        foreach ($e in @(Get-ChildItem -LiteralPath $walk.Pop() -Force -ErrorAction Stop)) {
+            if ($e.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { $links.Add($e.FullName) }
+            elseif ($e.PSIsContainer) { $walk.Push($e.FullName) }
+            else { $files.Add($e) }
+        }
+    }
+
+    # the toolkit's folder, made and locked the way every action that stages a file does it
+    $null = & ([scriptblock]::Create($StagingScript)) $newRoot
+    $utf8 = New-Object System.Text.UTF8Encoding($true)
+    # a file that came from the old folder takes the access rules of the folder it is in now
+    $inherit = {
+        param([string]$Path)
+        try { $rules = New-Object System.Security.AccessControl.FileSecurity; $rules.SetAccessRuleProtection($false, $false); [System.IO.File]::SetAccessControl($Path, $rules) } catch { }
+    }
+    $say = New-Object System.Collections.Generic.List[string]
+
+    # change-log.txt: the earlier lines first.  Lines that are at the head of the file already (a run that broke off
+    # after this step) are not put there twice
+    $oldLog = $oldRoot + '\change-log.txt'; $newLog = $newRoot + '\change-log.txt'
+    if (Test-Path -LiteralPath $oldLog -PathType Leaf) {
+        $earlier = [string[]]@([System.IO.File]::ReadAllLines($oldLog, $utf8))
+        if (-not (Test-Path -LiteralPath $newLog)) {
+            Move-Item -LiteralPath $oldLog -Destination $newLog
+            & $inherit $newLog
+            $say.Add(('change-log.txt: moved, {0} line(s)' -f $earlier.Count))
+        } else {
+            $later = [string[]]@([System.IO.File]::ReadAllLines($newLog, $utf8))
+            $atHead = ($later.Count -ge $earlier.Count)
+            for ($i = 0; $atHead -and $i -lt $earlier.Count; $i++) { if ($later[$i] -cne $earlier[$i]) { $atHead = $false } }
+            if (-not $atHead) {
+                $joined = $newLog + '.joined'
+                [System.IO.File]::WriteAllLines($joined, [string[]](@($earlier) + @($later)), $utf8)
+                [System.IO.File]::Copy($joined, $newLog, $true)
+                [System.IO.File]::Delete($joined)
+                $say.Add(('change-log.txt: its {0} line(s) stand before the {1} of {2}' -f $earlier.Count, $later.Count, $newLog))
+            } else { $say.Add(('change-log.txt: its {0} line(s) stand at the head of {1} already' -f $earlier.Count, $newLog)) }
+            Remove-Item -LiteralPath $oldLog -Force
+        }
+    }
+
+    # the other records, each to the same place under the new folder; one whose name is taken there keeps both
+    $moved = 0
+    $leaf = Split-Path -Path $oldRoot -Leaf
+    foreach ($f in $files) {
+        $place = ([string]$f.DirectoryName).Substring($oldRoot.Length).TrimStart('\')
+        if ($place -ne '' -and $place -ne 'software' -and $place -notmatch '^tasks\\[^\\]+$') { continue }
+        if ($f.Extension -ne '.log' -and $f.Name -notmatch '^(run|result|task)-.+\.txt$') { continue }
+        if (-not (Test-Path -LiteralPath $f.FullName)) { continue }
+        $toFolder = $newRoot; if ($place) { $toFolder = $newRoot + '\' + $place }
+        if (-not (Test-Path -LiteralPath $toFolder)) { New-Item -ItemType Directory -Path $toFolder -Force | Out-Null }
+        $to = $toFolder + '\' + $f.Name
+        if (Test-Path -LiteralPath $to) { $to = '{0}\{1}-{2}{3}' -f $toFolder, $f.BaseName, $leaf, $f.Extension }
+        if (Test-Path -LiteralPath $to) { $to = '{0}\{1}-{2}-{3}{4}' -f $toFolder, $f.BaseName, $leaf, (Get-Date -Format 'yyyyMMddHHmmssfff'), $f.Extension }
+        Move-Item -LiteralPath $f.FullName -Destination $to
+        & $inherit $to
+        $moved++
+    }
+    if ($moved -gt 0) { $say.Add(('{0} record file(s) moved to {1}: run, result and log files' -f $moved, $newRoot)) }
+
+    # the folder, with what is left in it
+    $rest = 0; $bytes = [long]0
+    foreach ($f in $files) { if (Test-Path -LiteralPath $f.FullName) { $rest++; $bytes += [long]$f.Length } }
+    $outcome = ''; $fault = ''
+    if ($links.Count -gt 0) {
+        $outcome = ('Left in part: {0}' -f $oldRoot)
+        $fault = ('{0} was not deleted: it holds {1} link(s) to another place ({2}); {3} file(s) are left in it' -f $oldRoot, $links.Count, $links[0], $rest)
+    } else {
+        try {
+            Remove-Item -LiteralPath $oldRoot -Recurse -Force -ErrorAction Stop
+            $outcome = ('Removed: {0}' -f $oldRoot)
+            $say.Add(('Deleted with the folder: {0} file(s), {1} MB - what was staged there and what a run left' -f $rest, [math]::Round($bytes / 1MB, 1)))
+        } catch {
+            $outcome = ('Left in part: {0}' -f $oldRoot)
+            $fault = ('{0} could not be deleted: {1}' -f $oldRoot, $_.Exception.Message)
+        }
+    }
+
+    # a task of Task Scheduler that still starts from the old folder
+    $broken = @()
+    try {
+        foreach ($t in @(Get-ScheduledTask -TaskPath '\WinRMToolkitTasks\' -ErrorAction Stop)) {
+            $starts = (@($t.Actions | ForEach-Object { [string]$_.Execute + ' ' + [string]$_.Arguments }) -join ' ')
+            if (& $namesOld $starts) { $broken += ('the task \WinRMToolkitTasks\{0} starts from {1}: it does not run until it is deployed again' -f $t.TaskName, $oldRoot) }
+        }
+    } catch { }
+
+    # the server's own record says what became of the folder
+    $record = '{0} | server folder | {1} | {2}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $oldRoot, ((@($outcome) + @($say) + @($fault | Where-Object { $_ }) + @($broken)) -join '; ')
+    try { Add-Content -LiteralPath $newLog -Value $record -Encoding UTF8 -ErrorAction Stop } catch { }
+
+    $outcome
+    $say
+    foreach ($b in $broken) { Write-Warning $b }
+    if ($fault) { Write-Error -Message $fault -ErrorAction Continue }
+}
+
+function Get-CommandOwnText {
+    # The definitions of the toolkit's own commands that a command names, as text the server runs before the command
+    # itself ('' when it names none).  Remove-OldToolkitFolder takes no argument: its two folders are
+    # RemoteStagingBefore and RemoteStaging of this toolkit.
+    param([string]$Text)
+    $tokens = $null; $errors = $null
+    $ast = [System.Management.Automation.Language.Parser]::ParseInput([string]$Text, [ref]$tokens, [ref]$errors)
+    if (@($errors).Count -gt 0) { return '' }
+    $named = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true) | ForEach-Object { [string]$_.GetCommandName() } | Where-Object { $_ -and $script:CommandOwn.Contains($_) })
+    if ($named.Count -eq 0) { return '' }
+    $quote = { param([string]$Value) "'" + ([string]$Value -replace "'", "''") + "'" }
+    $parts = @()
+    if ($named -contains 'Remove-OldToolkitFolder') {
+        $parts += @(
+            'function Remove-OldToolkitFolder {'
+            '    if ($args.Count -gt 0) { throw ''not done - Remove-OldToolkitFolder takes no argument: the two folders are the toolkit''''s own'' }'
+            ('    & {' + $script:RemoteOldFolderScript.ToString() + '} ' + (& $quote ([string]$script:Config.RemoteStagingBefore)) + ' ' + (& $quote ([string]$script:Config.RemoteStaging)) + ' ' + (& $quote $script:RemoteStagingScript.ToString()))
+            '}')
+    }
+    return ($parts -join "`r`n")
+}
+
+# ---------------------------------------------------------------------
 #  RUNS ON THE SERVER: the command, every output stream merged and turned
 #  into text there (so it reads as it would on the server's own console),
 #  cut at MaxKB.  -Record (a command that may change the server): a line in
-#  C:\PatchStaging\change-log.txt and Application event 930, before and after.
+#  C:\WinRMToolkit\change-log.txt and Application event 930, before and after.
+#  -Before: the definitions of the toolkit's own commands the text names.
 # ---------------------------------------------------------------------
 $script:RemoteCommandScript = {
-    param([string]$Text, [bool]$Record, [string]$Operator, [string]$ChangeText, [string]$Staging, [int]$MaxKB, [int]$Width)
+    param([string]$Text, [bool]$Record, [string]$Operator, [string]$ChangeText, [string]$Staging, [int]$MaxKB, [int]$Width, [string]$Before = '')
     $note = {
         param([string]$Step, [string]$Level)
         $line = '{0} | command | {1} | change {2} | by {3} | {4}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), ($Text -replace '[\r\n|]', ' '), $ChangeText, $Operator, $Step
@@ -587,6 +789,7 @@ $script:RemoteCommandScript = {
     $failed = ''; $errors = 0; $exit = $null
     $global:LASTEXITCODE = $null
     try {
+        if ($Before) { . ([scriptblock]::Create($Before)) }
         $block = [scriptblock]::Create($Text)
         # streamed into the list, so what came out before a terminating error is kept
         & $block *>&1 | ForEach-Object { $items.Add($_) }
@@ -619,14 +822,14 @@ $script:RemoteCommandScript = {
 
 function Invoke-ServerCommand {
     # Runs one command on the servers (collector 'Command') and returns one row per server, in the order given:
-    # @{ Server; Result } - Result $null = not run (an install is running there).  -Change: the change record of a command
-    # that may change the servers; it is then recorded on each of them.
+    # @{ Server; Result } - Result $null = not run (an install is running there, or the server is marked "winrm: no").
+    # -Change: the change record of a command that may change the servers; it is then recorded on each of them.
     param([string]$Text, [string[]]$Servers, $Change = $null)
     $record = ($null -ne $Change)
     $changeText = ''; if ($record) { $changeText = Format-ChangeText $Change }
     $what = 'read-only'; if ($record) { $what = 'MAY CHANGE - recorded on the servers' }
-    # a server marked "winrm: no" gets no command (its row says "not run"); the last answer of the others goes, so a server
-    # skipped this time shows no old answer
+    # a server marked "winrm: no" gets no command (its row says "not run"); the last answer of every server named goes
+    # first, so a server skipped this time shows no old answer
     $run = @(Remove-RemoteDisabledServers -Names @($Servers) -Action 'Command')
     Write-PatchLog ('Command on {0} server(s) ({1}): {2}' -f $run.Count, $what, $Text) 'CMD'
     if ($script:Results.ContainsKey('Command')) { foreach ($s in @($Servers)) { $script:Results['Command'].Remove($s) } }
@@ -638,7 +841,7 @@ function Invoke-ServerCommand {
         if ($r.Truncated) { $s += (' (cut at {0} KB)' -f $script:Config.CommandMaxOutputKB) }
         return $s
     }
-    $argList = @($Text, $record, (Get-OperatorIdentity), $changeText, $script:Config.RemoteStaging, [int]$script:Config.CommandMaxOutputKB, 250)
+    $argList = @($Text, $record, (Get-OperatorIdentity), $changeText, $script:Config.RemoteStaging, [int]$script:Config.CommandMaxOutputKB, 250, (Get-CommandOwnText -Text $Text))
     # a command that may change a server is never cut short by "Stop waiting" or by being slower than the others (-NoStop): only
     # the time limit ends it - and a server it ended on is marked, because the command may have run there (partly or wholly)
     $null = Invoke-Collector -Name 'Command' -ScriptBlock $script:RemoteCommandScript -ComputerName $run -ArgumentList $argList -TimeoutSec ([int]$script:Config.CommandTimeoutSec) -Summary $summary -NoStop:([bool]$record)
@@ -648,9 +851,13 @@ function Invoke-ServerCommand {
 }
 
 function Get-CommandResultText {
-    # One server's answer in a few words: the grid's "Last result" cell and the change-log row.
-    param($Result)
-    if (-not $Result) { return 'not run - an install is running there' }
+    # One server's answer in a few words: the grid's "Last result" cell and the change-log row.  No answer at all: the
+    # server was not called - it is marked "winrm: no" (-Server says which server), or an install is running there.
+    param($Result, [string]$Server = '')
+    if (-not $Result) {
+        if ($Server -and (Test-RemoteDisabled -Name $Server)) { return 'not run - the server is marked "winrm: no"' }
+        return 'not run - an install is running there'
+    }
     if ($Result.PSObject.Properties['MayHaveRun'] -and $Result.MayHaveRun) { return ('no answer in time - the command MAY HAVE RUN on this server (partly or wholly): check it before running it again (' + $Result.Error + ')') }
     if (-not $Result.Reachable) { return ('no answer: ' + $Result.Error) }
     $t = [string]$Result.Result
@@ -686,7 +893,7 @@ function Start-CommandRun {
         if ($script:Config.CommandAskSafety -and -not (Confirm-SafetyChecks -Servers $servers -Activity 'The command')) { Write-ChangeLog -Record $rec -Server $servers -Action $action -Item $text -Result 'aborted at the safety checks'; return }
         Write-ChangeLog -Record $rec -Server $servers -Action $action -Item $text -Result 'approved - starting'
         $rows = @(Invoke-ServerCommand -Text $text -Servers $servers -Change $rec)
-        foreach ($r in $rows) { Write-ChangeLog -Record $rec -Server $r.Server -Action $action -Item $text -Result (Get-CommandResultText -Result $r.Result) }
+        foreach ($r in $rows) { Write-ChangeLog -Record $rec -Server $r.Server -Action $action -Item $text -Result (Get-CommandResultText -Result $r.Result -Server $r.Server) }
         Show-CommandRun -Text $text -Rows $rows -Risk $risk -Change $rec
     }
 }
@@ -728,7 +935,7 @@ function Show-CommandRun {
         elseif ($r.Result -ne 'ok') { $colour = 'Tomato' }
         if ($r -and $r.Reachable) { $tail = ('  ({0} line(s), {1} s{2})' -f $r.Lines, $r.Seconds, $(if ($r.Result -ne 'ok') { ', ' + $r.Result } else { '' })) }
         Add-CommandOutputText -Text ("`r`n==== {0}{1}`r`n" -f $row.Server, $tail) -Colour $colour -Bold
-        if (-not $r -or -not $r.Reachable) { Add-CommandOutputText -Text ((Get-CommandResultText -Result $r) + "`r`n") -Colour 'Silver'; continue }
+        if (-not $r -or -not $r.Reachable) { Add-CommandOutputText -Text ((Get-CommandResultText -Result $r -Server $row.Server) + "`r`n") -Colour 'Silver'; continue }
         if ($r.Output) { Add-CommandOutputText -Text ([string]$r.Output + "`r`n") } else { Add-CommandOutputText -Text "(no output)`r`n" -Colour 'Gray' }
         if ($r.Truncated) { Add-CommandOutputText -Text ("... cut at {0} KB (Settings tab, The Commands console) - narrow the command down: Select-Object -First 20, Where-Object ...`r`n" -f $script:Config.CommandMaxOutputKB) -Colour 'Gold' }
     }
@@ -827,7 +1034,7 @@ function Get-CommandCheatSheet {
 
 function Update-CommandCheatSheet {
     # Fills the tree: sections in bold, commands under them (dark red = may change); the filter keeps the commands whose
-    # text or description holds what is typed.
+    # text or description holds what is typed, and every command of a section whose name holds it.
     $tree = $script:Gui['CommandTree']; if (-not $tree) { return }
     # the sheet is rebuilt when data\command-cheatsheet.psd1 changes (Import-ToolData hands back the same object until it does)
     $sheetData = Import-ToolData -Name 'command-cheatsheet.psd1'
@@ -916,7 +1123,7 @@ function New-CommandsConsole {
 
     # ---- servers (left) ----
     $grid = New-ConsoleGrid -Columns @(@{ Name = 'Server'; Width = 150 }, @{ Name = 'Group'; Width = 90 }, @{ Name = 'Last result'; Width = 160; Fill = $true })
-    $grid.Add_ItemChecked({ Update-CommandServerCount })
+    $grid.Add_ItemChecked({ if ($script:GridSorting) { return }; Update-CommandServerCount })
     $head = New-GridHeader -Heading 'SERVERS' -Detail '' -Tip 'Last result = the answer to the last command'
     $split.Panel1.Controls.Add($grid); $split.Panel1.Controls.Add($head.Panel); $grid.BringToFront()
     $script:Gui['CommandGrid'] = $grid; $script:Gui['CommandCount'] = $head.Info
@@ -945,7 +1152,7 @@ function New-CommandsConsole {
     $outBar = New-Object System.Windows.Forms.Panel; $outBar.Dock = 'Bottom'; $outBar.Height = 38
     $outBar.Controls.Add((New-GuiButton -Text 'Clear output' -X 6 -Y 5 -W 110 -H 28 -ReadOnly -OnClick { $script:Gui['CommandOutput'].Clear() }))
     $outBar.Controls.Add((New-GuiButton -Text 'Save output...' -X 121 -Y 5 -W 110 -H 28 -ReadOnly -Tip 'The whole pane as a text file' -OnClick { Invoke-GuiAction -Name 'Save command output' -ReadOnly -Action { Save-CommandOutput } }))
-    $outBar.Controls.Add((New-GuiButton -Text 'Change log' -X 236 -Y 5 -W 110 -H 28 -ReadOnly -Tip 'Every change with its change record, commands included' -OnClick { Invoke-GuiAction -Name 'Change log' -ReadOnly -Action { Show-ChangeLogWindow } }))
+    $outBar.Controls.Add((New-GuiButton -Text 'Change log' -X 236 -Y 5 -W 110 -H 28 -ReadOnly -Tip 'Every change with its change record, commands included' -OnClick { Invoke-GuiAction -Name 'Change log' -NoRepaint -ReadOnly -Action { Show-ChangeLogWindow } }))
     $outHint = New-Object System.Windows.Forms.Label; $outHint.Text = 'Ctrl+A, Ctrl+C copies it. Each answer is formatted on its server.'
     $outHint.Location = New-Object System.Drawing.Point(356, 11); $outHint.AutoSize = $true; $outHint.ForeColor = 'DimGray'
     $outBar.Controls.Add($outHint)
@@ -990,6 +1197,25 @@ function New-CommandsConsole {
     $script:Gui['CommandGroupCombo'] = $combo
     $toolbar.Controls.Add((New-GuiButton -Text 'Tick all' -X 235 -Y 8 -W 70 -ReadOnly -OnClick { Set-GridChecks -Grid $script:Gui['CommandGrid'] -Checked $true; Update-CommandServerCount }))
     $toolbar.Controls.Add((New-GuiButton -Text 'Untick all' -X 310 -Y 8 -W 70 -ReadOnly -OnClick { Set-GridChecks -Grid $script:Gui['CommandGrid'] -Checked $false; Update-CommandServerCount }))
+    # The window for the scheduled tasks of the toolkit; its servers are ticked in the window (81-Commands-Tasks.ps1).
+    # It leads to work of another kind than a command, so it stands apart from the two tick buttons and wears the
+    # console's own colours, as no other button does: the banner's face and text colour, in bold, the edge in the text
+    # colour.  A darker shade of black is black, so the face under the mouse and when pressed is a dark green.
+    $taskBtn = New-GuiButton -Text 'Task Scheduler...' -X 410 -Y 8 -W 160 -Colour $script:Config.ConsoleColours['Commands'] -Tip 'A script of the toolkit as a scheduled task on servers' -OnClick {
+        Invoke-GuiAction -Name 'Task Scheduler' -Action { Show-TaskSchedulerWindow } }
+    $taskBtn.ForeColor = [System.Drawing.Color]::FromName($script:Config.ConsoleText['Commands'])
+    $taskBtn.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
+    $taskBtn.FlatAppearance.BorderColor = $taskBtn.ForeColor
+    $taskBtn.FlatAppearance.MouseOverBackColor = [System.Drawing.Color]::FromArgb(0, 64, 0)
+    $taskBtn.FlatAppearance.MouseDownBackColor = [System.Drawing.Color]::FromArgb(0, 96, 0)
+    # A flat button that cannot be pressed writes its text in a darker shade of its face, and on black that is black:
+    # its edge goes dim then, and its text is written over the face in the same dim green.
+    $taskBtn.Add_EnabledChanged({ $this.FlatAppearance.BorderColor = $(if ($this.Enabled) { $this.ForeColor } else { [System.Drawing.Color]::FromArgb(0, 112, 0) }) })
+    $taskBtn.Add_Paint({
+        if ($this.Enabled) { return }
+        [System.Windows.Forms.TextRenderer]::DrawText($_.Graphics, $this.Text, $this.Font, $this.ClientRectangle, [System.Drawing.Color]::FromArgb(0, 112, 0), ([System.Windows.Forms.TextFormatFlags]'HorizontalCenter, VerticalCenter'))
+    })
+    $toolbar.Controls.Add($taskBtn)
     # (no line here about read-only and changing commands: the line under the cheat sheet says it, with the colours)
 
     $null = New-ConsoleBanner -Tab $tab -Console 'Commands' -Title 'COMMANDS' -Subtitle 'one command on the ticked servers - read the answer, use it in the next'

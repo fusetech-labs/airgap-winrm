@@ -8,11 +8,12 @@
 #      (the exact silent command line, the reboot always suppressed), where
 #      (VMware Tools on VMware virtual machines only) and in which modes
 #      (Install, Update, Uninstall)
-#    - installer files in software\<package Id>\, vetted here: version,
-#      Authenticode signer named in the catalogue, SHA256
+#    - installer files in the package's folder under software\ (its Folder,
+#      else its Id), vetted here: version, Authenticode signer named in the
+#      catalogue, SHA256
 #    - STAGE ONLY copies an installer ahead of the change window; INSTALL /
 #      UPDATE runs it with the reboot suppressed, so one reboot ("Reboot
-#      ticked servers") finishes both the OS patches and the software
+#      (ticked)") finishes both the OS patches and the software
 #    - UNINSTALL removes ticked products (MSI product code, or the product's
 #      own QuietUninstallString where the tool can hold its uninstaller back
 #      from restarting the server) - never a protected product, never one
@@ -30,16 +31,13 @@
 #  The tasks of one run are queued and started one at a time (Windows
 #  Installer runs one install at a time - exit 1618 otherwise); each poll
 #  collects finished items, writes the server's own record (Application
-#  event 910, C:\PatchStaging\change-log.txt, a result file) and starts the
+#  event 910, C:\WinRMToolkit\change-log.txt, a result file) and starts the
 #  next.  If the tool goes away, nothing new starts on its own.
 # =====================================================================
 
 # ---------------------------------------------------------------------
 #  REVIEW RECORD  -  50-Console-Software.ps1  (new 2026-10-20)
 # ---------------------------------------------------------------------
-#  Field test needed: a VMware Tools update on a test VM (the network drop,
-#  exit 3010, the DisplayVersion format), an MSI install and removal, a
-#  removal through a QuietUninstallString, a run that times out.
 #  Full code review of version 2.4, 2026-12-03 (CR21, see CODE-REVIEW.md).
 #  Changed here: CR21-06 INSTALL / UPDATE, UNINSTALL and Reboot (ticked) say
 #  what they changed when they give the update locks back; CR21-17 the All
@@ -63,6 +61,25 @@ WHERE TO FIND SOFTWARE UPDATES  (on a machine that has internet, then copy the f
 The Software console deploys only what data\software-packages.psd1 describes: the folder, the file pattern, the
 signer and the exact silent command line of each package. The reboot is always suppressed, so it can be taken
 together with the OS patches ("Reboot (ticked)").
+
+THE COMPANION TOOLS FIND, FETCH AND CHECK THE FILES
+   This toolkit never goes online. Its companion\ folder holds two tools for the PC that does: copy the folder
+   to that PC, or fetch it there from SOURCE-URL - the picture shows how the two sides work together.
+
+   * "Airgap Download Toolkit" - companion\Start-DownloadToolkit.ps1, for a PC where PowerShell scripts may run.
+     You tick the products of the site; it finds the newest VMware Tools for your ESXi line and the newest
+     version of each product at its vendor's own source, downloads it and checks it: the size, the hash the
+     source publishes, the signature. By hand or on a schedule, as an ordinary user.
+   * "Simple companion" - companion\simple\Simple-Companion.html, one page in a browser, for a PC where scripts
+     are blocked. It links every product to its source and checks each file you download by hand: its version,
+     and its SHA256 against the published one.
+
+   Carry the files across into software\<package>\ and press "Reload lists + packages": the tool vets every
+   file again before it installs it. companion\README.md is the manual of both.
+
+BY HAND
+   Without the companion tools, or for a product they do not fetch: sections A and B say where to get an
+   installer and how to register it.
 
 A. VMWARE TOOLS - DEPLOYED BY THIS TOOL, NOT BY VCENTER
    1. Download - NO BROADCOM ACCOUNT NEEDED. Every release is published openly at
@@ -147,10 +164,12 @@ SANITY CHECKS
    * One version per package per run. The plan shows the installed version, the target and why a server is
      skipped before anything is asked.
    * Every install, update, removal and reboot asks for a change reference. It is kept in changes\change-log.csv
-     and on the server: Application event 910 (920 for a reboot) and C:\PatchStaging\change-log.txt.
+     and on the server: Application event 910 (920 for a reboot) and C:\WinRMToolkit\change-log.txt.
    * After a run the inventory is read again. A version that has not moved yet may mean the installer is still
      finishing - press Check again in a few minutes.
 '@
+# the address the toolkit is published at, said in one place (01-Config.ps1)
+$script:SoftwareHowTo = $script:SoftwareHowTo.Replace('SOURCE-URL', [string]$script:Config.SourceUrl)
 # the Code Tour (08-CodeTour.ps1, loaded before this file) shows this text as topic S3
 foreach ($tourEntry in @($script:CodeTour)) { if ([string]$tourEntry.Title -like 'S3.*') { $tourEntry.Explain = $script:SoftwareHowTo } }
 
@@ -362,8 +381,8 @@ function Get-SoftwarePackageFolder {
 }
 
 function Test-SoftwareFolderName {
-    # '' when a relative folder can be used under software\, else why not.  Spaces are fine; only what Windows itself
-    # refuses is refused.
+    # '' when a relative folder can be used under software\, else why not.  Spaces are fine; refused is what Windows
+    # itself refuses, and software\_info (the tool's own cache).
     param([string]$Folder)
     if ($Folder -eq '') { return '' }
     if (($Folder -split '\\')[0] -ieq '_info') { return "software\_info is the tool's own cache folder" }
@@ -377,7 +396,7 @@ function Test-SoftwareFolderName {
 }
 
 function Get-SoftwareStageName {
-    # The package's own sub-folder in C:\PatchStaging\software on a server: its Id with anything but letters, digits, . - _
+    # The package's own sub-folder in C:\WinRMToolkit\software on a server: its Id with anything but letters, digits, . - _
     # turned into _ ("Google Chrome" -> Google_Chrome), so two installers both called setup.exe never share a path there.
     param([string]$Id)
     $n = ([string]$Id -replace '[^A-Za-z0-9._-]', '_').Trim('.')
@@ -390,8 +409,8 @@ function Get-SoftwarePackageFiles {
     #   offered  (returned, $script:SoftwareFiles) files a package claims (its folder + FilePattern), vetted, newest version
     #            first per package: Id, Name, Folder, File, FullName, Length, SizeMB, Version, Signature, Signer, Hash,
     #            Blocked ('' = usable), Package, Refuses (an .msi's own "not over that copy" rules, Get-MsiRefusals)
-    #   detected ($script:SoftwareDetected) .msi / .exe files no package claims yet - the Register button turns one into a
-    #            package; until then the installer list shows them as NEW
+    #   detected ($script:SoftwareDetected) .msi / .exe files no package claims yet - its own Register... button turns
+    #            one into a package; until then the yellow box under the installer list shows it as NEW
     #   notes    ($script:SoftwareNotOffered) what cannot be used at all, and why
     # Hash, signature and version are computed once per file version (name, size, time) and kept in
     # software\_info\vetting-cache.json, so a big library is read in full once, not at every start (Read-SoftwareVettingCache).
@@ -484,7 +503,7 @@ function Get-SoftwarePackageFiles {
             $owner = @(@($cat.Packages) | Where-Object { $_ -and (Get-SoftwarePackageFolder -Package $_) -ieq $rel })
             if ($owner.Count -gt 0) { $reason = ("in the folder of package {0}, but its FilePattern '{1}' does not match this name" -f ([string]$owner[0].Id).Trim(), $owner[0].FilePattern) }
             $detected.Add([pscustomobject]@{ Folder = $rel; File = $f.Name; FullName = $f.FullName; Length = $f.Length; SizeMB = [math]::Round($f.Length / 1MB, 1); Extension = $ext; Reason = $reason })
-            Write-PatchLog ("Software NEW: software\{0} ({1} MB) - {2}; select it in the Software tab and press Register" -f $shown, [math]::Round($f.Length / 1MB, 1), $reason) 'INFO'
+            Write-PatchLog ("Software NEW: software\{0} ({1} MB) - {2}; press its Register... button on the Software tab" -f $shown, [math]::Round($f.Length / 1MB, 1), $reason) 'INFO'
         } elseif ($ext -in '.msp', '.msix', '.appx', '.msixbundle', '.zip', '.iso', '.cab', '.msu', '.7z') {
             $notOffered.Add(("software\{0} - the Software console runs .msi and .exe installers only ({1} is not one; OS patches go in patches\)" -f $shown, $ext))
         }
@@ -566,8 +585,8 @@ function Save-SoftwareVettingCache {
 
 # ---------------------------------------------------------------------
 #  REGISTERING A NEW PACKAGE.  An installer dropped into any folder under
-#  software\ shows as NEW in the installer list.  "Register selected
-#  installer" reads the file, fills a form with what it found (name,
+#  software\ shows as NEW in the yellow box under the installer list.  Its
+#  own "Register..." button reads the file, fills a form with what it found (name,
 #  version source, file pattern, signer, the fleet's names for Match),
 #  checks every field with the same rules the scan applies, and writes one
 #  entry at the end of the Packages list in data\software-packages.psd1 -
@@ -994,13 +1013,13 @@ function Get-SoftwarePackageEntry {
 }
 
 function Save-SoftwareCatalogueText {
-    # Writes the catalogue's new text, reads it back with PowerShell's own data-file reader and runs $Check on the result;
+    # Writes the catalogue's new text, reads it back as data and runs $Check on the result;
     # on any doubt the original text goes back and the error is thrown.  Then the caches that would hide the change go.
     param([string]$Path, [string]$Before, [string]$After, [scriptblock]$Check, [string]$What)
     [System.IO.File]::WriteAllText($Path, ($After -replace "`r?`n", "`r`n"), (New-Object System.Text.UTF8Encoding $false))
     try {
         # read back the way Import-ToolData reads it: PowerShell's own loader gives up near 200 packages ("Cannot generate a
-        # Windows PowerShell object"), so every Register / Edit was refused past that size (R6-C11)
+        # Windows PowerShell object"), so a catalogue past that size is read by Import-DataFileSafely (R6-C11)
         $back = $null
         try { $back = Import-PowerShellDataFile -LiteralPath $Path } catch { $back = $null }
         if ($null -eq $back) { $back = Import-DataFileSafely -Path $Path }
@@ -1274,7 +1293,7 @@ function Show-SoftwareRegisterDialog {
     }
     $tb = { param([string]$Value) $t = New-Object System.Windows.Forms.TextBox; $t.Text = $Value; $t }
     & $add 'Name' 'Name (shown in the window):' (& $tb $Draft.Name)
-    & $add 'Id' 'Package Id (unique, spaces fine):' (& $tb $Draft.Id) 520 'The key of the package: its grid column and its folder on the servers (C:\PatchStaging\software\<Id>).'
+    & $add 'Id' 'Package Id (unique, spaces fine):' (& $tb $Draft.Id) 520 'The key of the package: its grid column and its folder on the servers (C:\WinRMToolkit\software\<Id>).'
     $folderBox = & $tb ('software\' + $Draft.Folder); $folderBox.ReadOnly = $true
     & $add 'Folder' 'Folder on this PC:' $folderBox 520 'Where the installer is. The package reads every file in this folder that matches the file pattern.'
     # the names the inventory lists this product under, and the Match that covers them (Get-SoftwareMatchSuggestion): it is
@@ -1650,7 +1669,8 @@ function Get-SoftwareShownPath {
 
 function Get-SoftwareShownIds {
     # The packages the console shows: every one while the library has no more than MaxSoftwareColumns; else the
-    # operator's choice (saved), topped up to nothing more than the limit, or - nothing chosen yet - the first by name.
+    # operator's saved choice - those still in the library, at most the limit - or, nothing chosen yet, the first by
+    # name.
     $all = @(Get-SoftwarePackageIds)
     $max = [Math]::Max(1, [int]$script:Config.MaxSoftwareColumns)
     if ($all.Count -le $max) { return $all }
@@ -1668,8 +1688,9 @@ function Get-SoftwareShownIds {
 }
 
 function Set-SoftwareShownIds {
-    # The library window's choice: kept for the session and in settings\software-shown.json (git-ignored).  Ticks on
-    # installers of packages no longer shown are dropped - INSTALL acts only on what the list shows.
+    # The library window's choice: kept for the session and in settings\software-shown.json (git-ignored).  The ticks
+    # on installers of packages no longer shown go when the list is redrawn (Update-SoftwarePackageList) - INSTALL
+    # acts only on what the list shows.
     param([string[]]$Ids)
     $max = [Math]::Max(1, [int]$script:Config.MaxSoftwareColumns)
     $script:SoftwareShown = @(@($Ids) | Where-Object { $_ } | Select-Object -Unique | Select-Object -First $max)
@@ -1806,7 +1827,7 @@ function Show-SoftwareLibrary {
     $script:Gui['LibGrid'] = $grid
     # a tick past the limit is refused; every tick is kept by package while the filter changes the rows shown
     $grid.Add_ItemCheck({
-        if ($script:Gui['LibFilling']) { return }
+        if ($script:Gui['LibFilling'] -or $script:GridSorting) { return }
         $name = [string]$this.Items[$_.Index].Text
         $on = @($script:Gui['LibTicks'].Keys | Where-Object { $script:Gui['LibTicks'][$_] }).Count
         # only a NEW tick counts against the limit: the list re-applies its ticks when it is first drawn on screen
@@ -1815,9 +1836,8 @@ function Show-SoftwareLibrary {
         Update-SoftwareLibraryCount
     })
     $filter.Add_TextChanged({ Update-SoftwareLibraryGrid -Filter $this.Text })
-    # The names say what a press does (the owner, 2026-11-19: "Most needed" made no sense and "Show ticked" seemed to do
-    # nothing - it read like a filter of this list, and is the window's OK): the first ticks the packages with the most
-    # servers to update or install, as many as the console shows; OK shows the ticked packages in the console and closes
+    # The names say what a press does: the first ticks the packages with the most servers to update or install, as
+    # many as the console shows; OK shows the ticked packages in the console and closes
     $bar = New-DialogButtonBar -Dialog $dlg -Buttons @(
         @{ Text = 'Tick most to do'; Width = 125; Tip = 'Ticks the packages with the most servers to update or install' },
         @{ Text = 'Untick all'; Width = 90 },
@@ -1941,8 +1961,9 @@ function Get-ProductProtection {
 }
 
 function Get-ServerUseMap {
-    # For one server: every product install folder (lower case) -> what runs from it ('service X', 'process', 'task Y'),
-    # or '' when nothing does.  Built once per inventory collection: services' paths, running processes, task actions.
+    # For one server: every product install folder (lower case) -> 'in use (service X)', 'in use (process)', 'in use
+    # (task Y)' or 'in use' - or '' when nothing runs from it.  Built once per inventory collection: services' paths,
+    # running processes, task actions.
     param([string]$Server)
     $inv = Get-CollectorResult -Name 'Inventory' -Server $Server
     if (-not $inv -or -not $inv.Reachable) { return $null }
@@ -2023,8 +2044,9 @@ function Get-UninstallVerdict {
 
 # ---------------------------------------------------------------------
 #  RUNS ON THE SERVER: guards once, then every item checked and queued as a
-#  one-shot SYSTEM task in \WinRMToolkit\; the first one is started.  The
-#  command line is built here from the catalogue's fields only.
+#  one-shot SYSTEM task in \WinRMToolkit\; the first one is started.  An
+#  install's command line is built here from the catalogue's fields only; a
+#  removal's comes from the server's own Uninstall key.
 # ---------------------------------------------------------------------
 $script:RemoteSoftwareRunScript = {
     param([object[]]$Items, [string]$RunId, [string]$Staging, [string]$Operator, [string]$ChangeText, [int]$MinFreeGB)
@@ -2032,7 +2054,7 @@ $script:RemoteSoftwareRunScript = {
     $taskFolder = '\WinRMToolkit\'
     $swDir = $Staging.TrimEnd('\') + '\software'
     $note = {
-        # the server keeps its own change record: one line in C:\PatchStaging\change-log.txt and Application event 910.
+        # the server keeps its own change record: one line in C:\WinRMToolkit\change-log.txt and Application event 910.
         # Change / By: an earlier run's task collected late is filed under ITS change and operator, not this run's
         param([string]$What, [string]$Label, [string]$Result, [string]$Kind, [string]$Change = '', [string]$By = '')
         $chg = $Change; if (-not $chg) { $chg = $ChangeText }
@@ -2184,7 +2206,7 @@ $script:RemoteSoftwareRunScript = {
                 $keyName = [string]$it.KeyName
                 if (-not $keyName -or $keyName -match '[\\/]' -or $keyName -match '\.\.') { throw "not a usable uninstall key name: '$keyName'" }
                 # the hive the inventory found it in: one key name can be in both (7-Zip x64 and x86 both use "7-Zip");
-                # none named (an older inventory) = the 64-bit hive first, as before
+                # none named (an older inventory) = both, the 64-bit hive first
                 $roots = $keys
                 if ([string]$it.Hive -eq '64') { $roots = @($keys[0]) } elseif ([string]$it.Hive -eq '32') { $roots = @($keys[1]) } elseif ([string]$it.Hive) { throw "not a usable hive: '$($it.Hive)'" }
                 $k = $null
@@ -2472,7 +2494,7 @@ function Invoke-SoftwareRun {
                 # a task the server no longer knows and no result file for it: say so rather than wait for ever
                 $known = @($rows | ForEach-Object { $_.TaskName })
                 foreach ($tn in @($waiting[$c].Keys | Where-Object { $known -notcontains $_ })) {
-                    $msg = "UNKNOWN - the server lists its toolkit tasks but not $tn, and no result file was left (removed by hand?). Check Application event 910 and C:\PatchStaging\change-log.txt there"
+                    $msg = "UNKNOWN - the server lists its toolkit tasks but not $tn, and no result file was left (removed by hand?). Check Application event 910 and C:\WinRMToolkit\change-log.txt there"
                     & $absorb $c ([pscustomobject]@{ TaskName = $tn; Item = $waiting[$c][$tn]; Kind = ''; State = 'Done'; ExitCode = $null; Success = $false; RebootRequired = $false; Message = $msg; LogTail = @() })
                 }
             }
@@ -2552,15 +2574,120 @@ function Update-SoftwareLateResults {
 
 function New-SoftwarePlan {
     # One row per (server, installer file): Go, Mode, From, Reason - from Get-SoftwareVerdict, so the plan never differs from the grid.
-    param([string[]]$ComputerName, [object[]]$Files)
+    # -UpdatesOnly (the switch "Updates only" on the tab): a row that would be a NEW install does not go ahead - the package
+    # is not on that server, and this run only brings what is installed up to date.  The row stays in the plan as a skip.
+    param([string[]]$ComputerName, [object[]]$Files, [switch]$UpdatesOnly)
     $plan = New-Object System.Collections.Generic.List[object]   # 500 servers x 20 files: never += in a loop
     foreach ($c in $ComputerName) {
         foreach ($f in $Files) {
             $v = Get-SoftwareVerdict -Server $c -PackageFile $f -ForAction
-            $plan.Add([pscustomobject]@{ Computer = $c; Id = $f.Id; Name = $f.Name; Version = $f.Version; From = $v.Installed; File = $f; Mode = $v.Mode; Go = $v.Go; Staged = $v.Staged; Reason = $v.Reason; Cell = $v.Cell })
+            $go = $v.Go; $mode = $v.Mode; $reason = $v.Reason; $cell = $v.Cell
+            if ($UpdatesOnly -and $go -and $mode -eq 'Install') { $go = $false; $mode = ''; $cell = 'Not installed (Updates only)'; $reason = 'not installed - "Updates only" is on, so no new install' }
+            $plan.Add([pscustomobject]@{ Computer = $c; Id = $f.Id; Name = $f.Name; Version = $f.Version; From = $v.Installed; File = $f; Mode = $mode; Go = $go; Staged = $v.Staged; Reason = $reason; Cell = $cell })
         }
     }
     return @($plan.ToArray())
+}
+
+function Get-SoftwareUpdateServers {
+    # The servers one of the given installers would UPDATE (Get-SoftwareVerdict: an older version is installed and the
+    # package allows Update) - never a server the installer would only be new on.  NotChecked: the servers of the rest
+    # that have no inventory yet, so nothing can be said of them.
+    param([string[]]$Servers, [object[]]$Files)
+    $names = @(Get-UniqueNames $Servers)
+    $null = Get-SoftwareRows -Servers $names
+    $byServer = @{}; if ($script:SoftwareRowCache) { $byServer = $script:SoftwareRowCache.ByServer }
+    $due = @(); $notChecked = @()
+    foreach ($name in $names) {
+        $mine = @(); $list = $byServer[$name.ToLower()]; if ($list) { $mine = $list.ToArray() }
+        $hit = $false; $blank = $false
+        foreach ($f in @($Files)) {
+            $v = Get-SoftwareVerdictCached -Server $name -PackageFile $f -Products $mine
+            if ($v.Go -and $v.Mode -eq 'Update') { $hit = $true } elseif ($v.Cell -eq 'not checked') { $blank = $true }
+        }
+        if ($hit) { $due += $name } elseif ($blank) { $notChecked += $name }
+    }
+    return [pscustomobject]@{ Servers = $due; NotChecked = $notChecked }
+}
+
+function Test-SoftwareUpdatesOnly {
+    # The switch "Updates only" on the tab: on, INSTALL / UPDATE and STAGE ONLY leave out every new install.
+    $box = $script:Gui['SoftwareUpdatesOnly']
+    return [bool]($box -and $box.Checked)
+}
+
+function Set-SoftwareUpdateTicks {
+    # Tick to update: ticks exactly the server rows one of the ticked installers would UPDATE and unticks every other
+    # row - the quick way to "everything that has an older copy of this".  Tick all would also put the package on the
+    # servers that never had it.  The switch "Updates only" goes on with it: with two installers ticked, a server ticked
+    # for the one must not get a new install of the other.  The switch "Tick to update" is left on where a server was
+    # ticked, off where none was.
+    # -Quiet: asked by the window itself, when another installer is ticked while the switch is on - what a press says in a
+    # pop-up goes to the log.
+    param([switch]$Quiet)
+    $grid = $script:Gui['SoftwareServerGrid']
+    if (-not $grid) { return }
+    $switch = $script:Gui['SoftwareTickUpdate']
+    $files = @(Get-CheckedSoftwareFiles)
+    if ($files.Count -eq 0) {
+        if ($switch) { $switch.Checked = $false }
+        if (-not $Quiet) { Show-GuiNotice 'Tick an installer first: the servers it would update are then ticked.' }
+        return
+    }
+    $found = Get-SoftwareUpdateServers -Servers @(Get-GridAllKeys -Grid $grid) -Files $files
+    $due = @{}; foreach ($n in @($found.Servers)) { $due[([string]$n).ToLower()] = $true }
+    $script:GridProgrammatic = $true   # the tool's ticks, not clicks (Set-GridTickOnBoxOnly)
+    try { foreach ($i in $grid.Items) { $i.Checked = $due.ContainsKey(([string]$i.Text).ToLower()) } } finally { $script:GridProgrammatic = $false }
+    $box = $script:Gui['SoftwareUpdatesOnly']
+    if ($box -and $due.Count -gt 0) { $box.Checked = $true }
+    $script:Gui['SoftwareTickUpdateFor'] = Get-SoftwareTickSignature -Files $files   # the installers these ticks stand for
+    if ($switch) { $switch.Checked = ($due.Count -gt 0) }
+    $script:Gui['SoftwareCount'].Text = ('{0} server row(s) shown, {1} ticked' -f $grid.Items.Count, $grid.CheckedItems.Count)
+    Start-SoftwareInventoryRefresh
+    $what = (@($files | ForEach-Object { '{0} {1}' -f $_.Id, $_.Version }) -join ', ')
+    $unknown = ''; if (@($found.NotChecked).Count -gt 0) { $unknown = (' {0} server(s) are not checked yet - press Check software (all shown).' -f @($found.NotChecked).Count) }
+    if ($due.Count -eq 0) {
+        $none = ("No server shown would be updated by {0}.{1}" -f $what, $unknown)
+        if ($Quiet) { Write-PatchLog ('Tick to update: ' + $none) 'INFO' } else { Show-GuiNotice $none }
+        return
+    }
+    Write-PatchLog ("Tick to update: {0} server(s) ticked - {1} would update them; ""Updates only"" is on, so nothing new is installed.{2}" -f $due.Count, $what, $unknown) 'INFO'
+}
+
+function Get-SoftwareTickSignature {
+    # The ticked installers as one text: what the ticks of "Tick to update" were worked out for.
+    param([object[]]$Files)
+    return (@($Files | ForEach-Object { [string]$_.FullName } | Sort-Object) -join '|')
+}
+
+function Invoke-SoftwareTickSwitch {
+    # A press on the switch "Tick to update".  On: the servers the ticked installers would update are ticked and every
+    # other row unticked (Set-SoftwareUpdateTicks - which leaves the switch off when there is no such server).  Off:
+    # those ticks go again.
+    $switch = $script:Gui['SoftwareTickUpdate']; $grid = $script:Gui['SoftwareServerGrid']
+    if (-not $switch -or -not $grid) { return }
+    if ($switch.Checked) { Set-SoftwareUpdateTicks; return }
+    Set-GridChecks -Grid $grid -Checked $false
+    $script:Gui['SoftwareCount'].Text = ('{0} server row(s) shown, {1} ticked' -f $grid.Items.Count, $grid.CheckedItems.Count)
+    Start-SoftwareInventoryRefresh
+}
+
+function Update-SoftwareTickSwitch {
+    # Keeps the switch "Tick to update" true to the window; called when the server grid has been redrawn and after a tick
+    # by hand.  It can be switched only while an installer is ticked.  On, it follows the installers: another one
+    # ticked, and the servers are ticked afresh.  With the same installers it stays on only while the ticked rows are
+    # still exactly the servers to update: a tick by hand, a check or an install that changed that turns it off and
+    # leaves the ticks as they are (the servers just updated stay ticked for their reboot).
+    $switch = $script:Gui['SoftwareTickUpdate']; $grid = $script:Gui['SoftwareServerGrid']
+    if (-not $switch -or -not $grid) { return }
+    $files = @(Get-CheckedSoftwareFiles)
+    $switch.Enabled = ($files.Count -gt 0)
+    if (-not $switch.Checked) { return }
+    if ($files.Count -eq 0) { $switch.Checked = $false; return }
+    if ((Get-SoftwareTickSignature -Files $files) -ne [string]$script:Gui['SoftwareTickUpdateFor']) { Set-SoftwareUpdateTicks -Quiet; return }
+    $due = @(@((Get-SoftwareUpdateServers -Servers @(Get-GridAllKeys -Grid $grid) -Files $files).Servers) | ForEach-Object { ([string]$_).ToLower() } | Sort-Object)
+    $ticked = @(@($grid.Items | Where-Object { $_.Checked }) | ForEach-Object { ([string]$_.Text).ToLower() } | Sort-Object)
+    if (($due -join '|') -ne ($ticked -join '|')) { $switch.Checked = $false }
 }
 
 function Format-SoftwarePlan {
@@ -2575,7 +2702,9 @@ function Format-SoftwarePlan {
 function Install-SoftwareOnServers {
     # INSTALL / UPDATE, and STAGE ONLY with -StageOnly.  The steps of PATCH IT!: fresh facts, the plan, the change record,
     # the pre-action confirmations, a re-check; then per server the locked staging folder, the verified copy and the run.
-    param([Parameter(Mandatory = $true)][string[]]$ComputerName, [Parameter(Mandatory = $true)][object[]]$Files, [switch]$StageOnly)
+    # -UpdatesOnly: the switch "Updates only", read once by the button - the plan the operator approves is what happens:
+    # a package that is not on a server is skipped there, in the plan and in the re-check alike.
+    param([Parameter(Mandatory = $true)][string[]]$ComputerName, [Parameter(Mandatory = $true)][object[]]$Files, [switch]$StageOnly, [switch]$UpdatesOnly)
     $action = 'Software install'; if ($StageOnly) { $action = 'Software stage' }
     $targets = @(Remove-RemoteDisabledServers -Names @(Get-UniqueNames $ComputerName) -Action $action)
     if ($targets.Count -eq 0) { $null = Show-PatcherMessage -Text "Every ticked server is marked 'winrm: no' in its group file: nothing is sent to such a server. Install from its own console (Start-WinRMToolkit.ps1 -Spoke on the server)." -Icon 'Warning'; return @() }
@@ -2584,21 +2713,22 @@ function Install-SoftwareOnServers {
     $blocked = @($Files | Where-Object { $_.Blocked })
     if ($blocked.Count -gt 0) { $null = Show-PatcherMessage -Text ("These files are blocked and cannot be used:`n`n{0}" -f (($blocked | ForEach-Object { "$($_.File): $($_.Blocked)" }) -join "`n")) -Icon 'Warning'; return @() }
     $who = Get-OperatorIdentity
-    Write-PatchLog ("=== {0} REQUESTED by {1}: {2} on {3} ===" -f $action.ToUpper(), $who, (($Files | ForEach-Object { "$($_.Id) $($_.Version)" }) -join ', '), ($targets -join ', ')) 'INFO'
+    Write-PatchLog ("=== {0} REQUESTED by {1}: {2} on {3}{4} ===" -f $action.ToUpper(), $who, (($Files | ForEach-Object { "$($_.Id) $($_.Version)" }) -join ', '), ($targets -join ', '), $(if ($UpdatesOnly) { ' - updates only, no new installs' } else { '' })) 'INFO'
     Write-PatchLog 'Pre-flight: fresh status, inventory and software state, so the plan is built on what the servers say now' 'WHY'
     Update-SoftwareFacts -ComputerName $targets
     $who = Get-OperatorIdentity
     $targets = @(Remove-DuplicateServers $targets)
-    $plan = @(New-SoftwarePlan -ComputerName $targets -Files $Files)
+    $plan = @(New-SoftwarePlan -ComputerName $targets -Files $Files -UpdatesOnly:$UpdatesOnly)
     foreach ($p in $plan) { $lvl = 'WARN'; if ($p.Go) { $lvl = 'INFO' }; Write-PatchLog ("Plan: {0}  {1} {2}  -> {3}" -f $p.Computer, $p.Id, $p.Version, $p.Cell) $lvl }
     $todo = @($plan | Where-Object { $_.Go })
-    if ($todo.Count -eq 0) { $null = Show-PatcherMessage -Text 'Nothing to do - every server is current, not applicable, blocked or unreachable. The log has the reason per server.' -Title 'Nothing to do'; return @() }
+    if ($todo.Count -eq 0) { $null = Show-PatcherMessage -Text ('Nothing to do - every server is current, not applicable, blocked or unreachable{0}. The log has the reason per server.' -f $(if ($UpdatesOnly) { ', or does not have the package ("Updates only" is on)' } else { '' })) -Title 'Nothing to do'; return @() }
     $goServers = @(Get-UniqueNames ($todo | ForEach-Object { $_.Computer }))
     $how = "Each installer is copied to $($script:Config.RemoteStaging)\software (SHA256 verified), then run on the server as a one-shot SYSTEM task, one item at a time, with the reboot suppressed. Exit 3010 = a reboot completes it: take it with the OS patches (Reboot (ticked))."
     foreach ($g in @($todo | Group-Object Id)) { $note = [string]$g.Group[0].File.Package.Note; if ($note) { $how += "`n" + $g.Group[0].Name + ': ' + $note } }
     if ($StageOnly) { $how = "STAGE ONLY: the installers are copied to $($script:Config.RemoteStaging)\software on each server and verified (SHA256). Nothing is installed; INSTALL / UPDATE later uses the staged copy." }
     $stopAgent = ((-not $StageOnly) -and (Test-TrellixStopOn -Console 'Software'))   # read once: the plan the operator approves is what happens (R6-B07)
     if ($stopAgent) { $how += "`n`nTrellix Agent: the services masvc and macmnsvc are set to Disabled and stopped on each server before the install (the box on the tab). Start them again after the reboot with 'Start Trellix Agent (ticked)'." }
+    if ($UpdatesOnly) { $how += "`n`nUpdates only (the switch on the tab): a package that is not on a server is skipped there - nothing new is installed." }
     $ok = Show-PatcherMessage -Title 'The plan' -Buttons 'OKCancel' -Icon 'Question' -Text ("This is what will happen (rows with Install / Update go ahead, 'skip' rows do not):`n`n{0}`n`n{1}`n`nContinue?" -f (Format-SoftwarePlan $plan), $how)
     if ($ok -ne 'OK') { Write-PatchLog "$who cancelled at the plan screen" 'WARN'; return @() }
 
@@ -2615,7 +2745,7 @@ function Install-SoftwareOnServers {
         if ($confirmed -isnot [bool] -or $confirmed -ne $true) { Write-ChangeLog -Record $change -Server $goServers -Action $action -Item (($todo | ForEach-Object { $_.Id } | Select-Object -Unique) -join ', ') -Result 'aborted at the safety checks - nothing changed'; return @() }
         Write-PatchLog 'Re-checking the servers now that the pop-ups are answered (they may have been open a while)' 'WHY'
         Update-SoftwareFacts -ComputerName $goServers -NoStatus
-        $recheck = @(New-SoftwarePlan -ComputerName $goServers -Files $Files)
+        $recheck = @(New-SoftwarePlan -ComputerName $goServers -Files $Files -UpdatesOnly:$UpdatesOnly)
         $still = @()
         foreach ($p in $todo) {
             $now = @($recheck | Where-Object { $_.Computer -eq $p.Computer -and $_.Id -eq $p.Id })[0]
@@ -2625,8 +2755,9 @@ function Install-SoftwareOnServers {
         $goServers = @(Get-UniqueNames ($todo | ForEach-Object { $_.Computer }))
         if ($todo.Count -eq 0) { $null = Show-PatcherMessage -Text 'Every server changed while the pop-ups were open. Nothing was installed - see the log.' -Title 'Nothing to do' -Icon 'Warning'; return @() }
         foreach ($c in $goServers) { Write-ChangeLog -Record $change -Server $c -Action $action -Item ((@($todo | Where-Object { $_.Computer -eq $c }) | ForEach-Object { "$($_.Name) $($_.Version) ($($_.Mode))" }) -join ', ') -Result 'approved - starting' }
-        # the Trellix Agent (the box on the tab, ticked by default): the two agent services set to Disabled and stopped on each
-        # server first, under this change record; a server where that fails is dropped (fail closed - untick the box to go on)
+        # the Trellix Agent (the box on the tab, unticked by default).  Ticked: the two agent services are set to
+        # Disabled and stopped on each server first, under this change record; a server where that fails is dropped
+        # (fail closed - untick the box to go on)
         if ($stopAgent) {
             $agentRows = @(Invoke-TrellixAgentChange -ComputerName $goServers -Mode stop -Change $change -Action $action)
             $agentFailed = @($agentRows | Where-Object { -not $_.Success } | ForEach-Object { $_.Server })
@@ -2857,7 +2988,7 @@ function Update-SoftwarePackageList {
             if ($files.Count -eq 0) {
                 $empty = New-Object System.Windows.Forms.Label
                 $empty.Text = 'No installers yet. Put one in any folder under software\, then press Reload lists + packages.'
-                $empty.ForeColor = 'DimGray'; $empty.Location = New-Object System.Drawing.Point(6, 6); $empty.Size = New-Object System.Drawing.Size(($w - 12), 40)
+                $empty.ForeColor = 'DimGray'; $empty.Location = New-Object System.Drawing.Point(6, 6); $empty.Size = New-Object System.Drawing.Size(($w - 12), 40); $empty.Anchor = 'Top, Left, Right'
                 $box.Controls.Add($empty)
             }
             $y = 2
@@ -2888,30 +3019,35 @@ function Update-SoftwarePackageList {
             }
         } finally { $box.ResumeLayout(); $script:Gui['SoftwarePackageRebuilding'] = $false }
     }
-    $cat = Get-SoftwareCatalogue
-    $label = $script:Gui['SoftwareFolderLabel']
-    $plain = ('Folder: {0}   Catalogue: data\software-packages.psd1 ({1} package(s), as of {2})' -f $script:Config.SoftwareFolder, @($cat.Packages | Where-Object { $_ }).Count, $cat.AsOf)
+    # an installer that cannot be offered: one line under the frame, there only while there is one (Update-SoftwareNewPanel
+    # makes the room).  Each note reads "what - how to fix it": the line has room for the what, the tool tip and the log
+    # carry the how.  Dark red, not orange: light orange on white was hard to read (field report 2026-10-21)
+    $label = $script:Gui['SoftwareNotUsableLabel']
     $odd = @($script:SoftwareNotOffered)
-    if ($odd.Count -gt 0) {
-        # each note reads "what - how to fix it": the label has room for the what, the tooltip and the log carry the how.
-        # Dark red, not orange: light orange on white was hard to read (field report 2026-10-21)
-        $label.Text = ('NOT USABLE: {0}  (hover for the fix{1})' -f ($odd[0] -split ' - ', 2)[0], $(if ($odd.Count -gt 1) { (', +{0} more' -f ($odd.Count - 1)) } else { '' }))
-        $label.ForeColor = 'DarkRed'
-        $script:Gui['Tips'].SetToolTip($label, ((@($odd | ForEach-Object { 'NOT USABLE: ' + $_ }) + @('', $plain)) -join "`r`n"))
-    } else { $label.Text = $plain; $label.ForeColor = 'DimGray'; $script:Gui['Tips'].SetToolTip($label, $plain) }
+    if ($label) {
+        if ($odd.Count -gt 0) {
+            $label.Text = ('NOT USABLE: {0}  (hover for the fix{1})' -f ($odd[0] -split ' - ', 2)[0], $(if ($odd.Count -gt 1) { (', +{0} more' -f ($odd.Count - 1)) } else { '' }))
+            $script:Gui['Tips'].SetToolTip($label, (@($odd | ForEach-Object { 'NOT USABLE: ' + $_ }) -join "`r`n"))
+        } else { $label.Text = ''; $script:Gui['Tips'].SetToolTip($label, '') }
+        $label.Visible = ($odd.Count -gt 0)
+    }
     Update-SoftwareNewPanel
 }
 
 function Update-SoftwareNewPanel {
-    # The yellow box under the installer list: one row per NEW installer - bold "* NEW" and its folder's name, the file and
-    # its size underneath, and its own Register button.  Hidden when nothing is new; the controls underneath move down by
-    # its height.  Rebuilt only when the set of NEW files changes.
+    # The yellow box under the installer list: one row per NEW installer - bold "* NEW", its folder's name and its
+    # size, the file name underneath, and its own Register... button.  Hidden when nothing is new; the controls
+    # underneath move down by its height.  Rebuilt only when the set of NEW files changes.
     $box = $script:Gui['SoftwareNewPanel']
     if (-not $box) { return }
     $new = @($script:SoftwareDetected)
-    $sig = (@($new | ForEach-Object { $_.FullName + '|' + $_.Length }) -join ';')
+    # the line "NOT USABLE" sits above this box while it has something to say: the box and everything under it make room
+    $odd = $script:Gui['SoftwareNotUsableLabel']
+    $oddShift = 0; if ($odd -and [string]$odd.Text) { $oddShift = $odd.Height + 4 }
+    $sig = (@($new | ForEach-Object { $_.FullName + '|' + $_.Length }) -join ';') + '|' + $oddShift
     if ($script:Gui.ContainsKey('SoftwareNewSig') -and $script:Gui['SoftwareNewSig'] -eq $sig) { return }
     $script:Gui['SoftwareNewSig'] = $sig
+    $box.Top = [int]$script:Gui['SoftwareNewTop'] + $oddShift
     $height = 0
     $box.SuspendLayout()
     try {
@@ -2951,23 +3087,24 @@ function Update-SoftwareNewPanel {
         $box.Height = $height
         $box.Visible = ($height -gt 0)
     } finally { $box.ResumeLayout() }
-    $shift = 0; if ($height -gt 0) { $shift = $height + 8 }
+    $shift = $oddShift; if ($height -gt 0) { $shift += $height + 8 }
     # from their design places, less any hidden band above them (the Trellix box and buttons, Set-PanelBandShown)
     foreach ($pair in @($script:Gui['SoftwareBelowNew'])) { if ($pair) { $pair[0].Top = $pair[1] + $shift + (Get-PanelBandOffset -Panel $pair[0].Parent -DesignTop $pair[1]) } }
 }
 
 function Update-SoftwareServerGrid {
     # One row per server: a column per package shown (at most MaxSoftwareColumns) - green where that version is
-    # installed, yellow where INSTALL / UPDATE would act - and, when the library holds more packages than that, an "All
-    # packages" column that counts what every package would do.  The row is yellow when anything at all is to do.
+    # installed, yellow where UPDATE would act, white where INSTALL would add it - and, when the library holds more
+    # packages than that, an "All packages" column that counts what every package would do.  The row is yellow for
+    # an update or a pending reboot, light blue while a toolkit task runs, green when everything installed is current.
     $lv = $script:Gui['SoftwareServerGrid']
     if (-not $lv) { return }
     $groupRows = @(Get-GroupRows -Combo $script:Gui['SoftwareGroupCombo'])
     $libFiles = @(Get-SoftwareLibraryFiles)
     $colFiles = @(Get-SoftwareGridFiles)
     $summaryCol = ($libFiles.Count -gt $colFiles.Count)
-    # All packages, then the package columns, right after WinRM: they are the point of the tab and must be visible at the
-    # default width - All packages first, so six wide package columns never push it out of view
+    # All packages, then the package columns, right after WinRM and Last checked: they are the point of the tab and
+    # must be visible at the default width - All packages first, so six wide package columns never push it out of view
     $columns = @(@{ Name = 'Server'; Width = 170 }, @{ Name = 'Group'; Width = 100 })
     if ($script:Session) { $columns += @{ Name = 'In use'; Width = 150 } }   # who is updating the server (15-Sessions.ps1): only while this window shares its session
     $columns += @(@{ Name = 'WinRM'; Width = 75 }, @{ Name = 'Last checked'; Width = 105 })
@@ -3064,6 +3201,7 @@ function Update-SoftwareServerGrid {
     }
     $script:Gui['SoftwareRebuilding'] = $true
     try { Set-GridRows -Grid $lv -Rows @($rows.ToArray()) -RowColour { param($row) $row.Colour } -ToolTipProperty 'Tip' -CellColourProperty 'Cells' } finally { $script:Gui['SoftwareRebuilding'] = $false }
+    Update-SoftwareTickSwitch   # another installer ticked, or other facts: the switch "Tick to update" follows
     $script:Gui['SoftwareCount'].Text = ('{0} server row(s) shown, {1} ticked' -f $lv.Items.Count, $lv.CheckedItems.Count)
 }
 
@@ -3163,11 +3301,11 @@ function Get-SoftwareDetailsHtml {
         $verdicts += [pscustomobject]@{ Light = $v.Light; Package = $f.Id; File = $f.File; Version = $f.Version; Installed = $v.Installed; Verdict = $v.Cell; Reason = $v.Reason }
     }
     $sections = @(
-        @{ Heading = 'Installer files in software\ against this server'; Rows = $verdicts; Columns = @('Light', 'Package', 'Version', 'Installed', 'Verdict', 'Reason', 'File'); Note = 'The same verdict as the grid (Get-SoftwareVerdict). INSTALL / UPDATE rows are what the button would do; (staged) = the file is already in C:\PatchStaging\software\<package>\ with the same size.' })
+        @{ Heading = 'Installer files in software\ against this server'; Rows = $verdicts; Columns = @('Light', 'Package', 'Version', 'Installed', 'Verdict', 'Reason', 'File'); Note = 'The same verdict as the grid (Get-SoftwareVerdict). INSTALL / UPDATE rows are what the button would do; (staged) = the file is already in C:\WinRMToolkit\software\<package>\ with the same size.' })
     if ($st -and $st.Reachable) {
         $sections += @{ Heading = 'Staged installers on the server'; Rows = @(ConvertFrom-PipeLines -Lines @($st.Staged) -Columns @('File', 'Bytes', 'Copied')); Columns = @('File', 'Bytes', 'Copied') }
         $sections += @{ Heading = 'Toolkit tasks on the server (\WinRMToolkit\)'; Rows = @(Get-ServerTaskRows -Server $Name); Columns = @('Task', 'State', 'LastResult', 'LastRun', 'Item'); Note = 'Normally empty: a task is removed as soon as its result is recorded. LastResult 267011 = queued, never started; 267009 = running.' }
-        $sections += @{ Heading = 'The server''s own change record (C:\PatchStaging\change-log.txt, newest 25 lines)'; Lines = @($st.ServerChangeLog); Note = 'Written on the server by every install, removal and reboot this tool makes; the same lines are in its Application log (OfflinePatcher events 900 patch, 910 software, 920 reboot).' }
+        $sections += @{ Heading = 'The server''s own change record (C:\WinRMToolkit\change-log.txt, newest 25 lines)'; Lines = @($st.ServerChangeLog); Note = 'Written on the server by every install, removal and reboot this tool makes; the same lines are in its Application log (OfflinePatcher events 900 patch, 910 software, 920 reboot).' }
     }
     $sections += Get-ChangeLogSection -Server $Name
     if ($inv -and $inv.Reachable) {
@@ -3202,13 +3340,13 @@ function Get-SoftwareHelpHtml {
         @((Get-HelpSwatch 'honeydew' 'Green'), 'Every package installed on the server is at or above the file''s version, and no reboot is pending.'),
         @((Get-HelpSwatch 'palegreen' 'Green cell'), 'In any row: that package''s version (or a newer one) is installed. A yellow cell is what UPDATE would do; INSTALL (the package is not on the server) is white in any row.'),
         @((Get-HelpSwatch 'navajowhite' 'Orange cell'), 'The Trellix Agent cell only, in any row: the two ePO agent services (masvc, macmnsvc) are stopped or disabled - set so by INSTALL / UPDATE or PATCH IT! with the box ticked, or by hand. ePO hears nothing from the server meanwhile; a scan warns about it. After the install and the reboot, tick the server and press "Start Trellix Agent (ticked)". "Running (Auto)" is the normal state; empty = the agent is not on the server.'))
-    $sections += @{ Heading = 'The server grid: one example row per colour'; Note = ('One column per package shown - at most {0} (MaxSoftwareColumns, Settings tab), chosen in the Software library window - with the ticked version of it, else the newest usable file. When the library holds more packages than that, All packages counts what every package would do on the server. Double-click a row for its page: every package''s verdict, staged files, tasks, the server''s own change record and the products. Pending reboot "YES: software: ..." = an install or removal since the server''s last boot ended with exit 3010 (reboot suppressed): Reboot (ticked) counts it as pending, and the OS patches are not blocked by it.' -f $script:Config.MaxSoftwareColumns); Html = ($mock + $rows) }
+    $sections += @{ Heading = 'The server grid: one example row per colour'; Note = ('One column per package shown - at most {0} (MaxSoftwareColumns, Settings tab), chosen in the Software library window - with the ticked version of it, else the newest usable file. When the library holds more packages than that, All packages counts what every package would do on the server. A click on a column heading sorts the rows by that column, a second click turns the order round, a third puts them back in the order of the list; the order holds through the next check. Double-click a row for its page: every package''s verdict, staged files, tasks, the server''s own change record and the products. Pending reboot "YES: software: ..." = an install or removal since the server''s last boot ended with exit 3010 (reboot suppressed): Reboot (ticked) counts it as pending, and the OS patches are not blocked by it.' -f $script:Config.MaxSoftwareColumns); Html = ($mock + $rows) }
     $sections += @{ Heading = 'Package cells: every value'; Note = 'The grid, the plan and the report all use Get-SoftwareVerdict, so the grid never promises what the plan refuses.'; Html = (New-HelpTable -Headers @('Cell', 'It means', 'Next step') -Rows @(
         @((Get-HelpCell 'not checked'), 'No inventory yet, or the hardware has not been read (a package with Requires).', 'Press Check.'),
         @((Get-HelpCell '?' 'lightgray'), 'The server could not be reached.', 'Fix WinRM first.'),
         @((Get-HelpCell 'INSTALL 12.5.0.24276846'), 'Not installed; the package allows a new install. White in any row, whatever the row''s colour: a package need not be on every server.', 'Where it is wanted: tick server and file, INSTALL / UPDATE.'),
         @((Get-HelpCell 'UPDATE -> 12.5.0.24276846' 'lemonchiffon'), 'An older version is installed; the package allows Update.', 'Tick server and file, INSTALL / UPDATE.'),
-        @((Get-HelpCell 'UPDATE -> 12.5.0.24276846 (staged)' 'lemonchiffon'), 'As above, and the installer is already on the server (C:\PatchStaging\software\<package>\, same name and size): no copy needed in the window.', 'INSTALL / UPDATE in the change window.'),
+        @((Get-HelpCell 'UPDATE -> 12.5.0.24276846 (staged)' 'lemonchiffon'), 'As above, and the installer is already on the server (C:\WinRMToolkit\software\<package>\, same name and size): no copy needed in the window.', 'INSTALL / UPDATE in the change window.'),
         @((Get-HelpCell 'Installed 12.5.0.24276846' 'palegreen'), 'The file''s version is installed.', 'Nothing.'),
         @((Get-HelpCell 'Newer 13.0.0.24696409' 'palegreen'), 'A newer version than the file is installed.', 'Nothing (or put the newer installer in the folder).'),
         @((Get-HelpCell '1 to update, 1 not installed' 'lemonchiffon'), 'All packages: what every package of the library would do on this server - shown as a column or not. Yellow for an update or a version behind; "not installed" counts the packages INSTALL would add, ", 1 blocked" the installers that failed vetting. Hover the row for the names.', 'Software library... to show those packages, then tick their installers.'),
@@ -3230,17 +3368,19 @@ function Get-SoftwareHelpHtml {
         @((Get-HelpCell 'SOE' 'gainsboro'), 'Removal: never - the server''s SOE standard requires it (a required software or agent item).'))) }
     $sections += @{ Heading = 'The buttons'; Note = ('Blue asks the servers (read-only). {0} change a server; STAGE ONLY (steel blue) copies files onto the servers without installing; green saves on this PC; grey works on this PC only.' -f $(if (Test-TrellixInUse) { 'Red, coral, khaki and the two wheat-coloured Trellix Agent buttons' } else { 'Red, coral and khaki' })); Html = (New-HelpTable -TrellixRows -Headers @('Button', 'What it does', 'Warnings before anything changes') -Rows @(
         @(((Get-HelpButton 'Check software (ticked)' 'lightskyblue') + ' ' + (Get-HelpButton 'Check software (all shown)' 'lightskyblue')), 'Status, inventory and the software state (hardware, staged files, toolkit tasks, the server''s change record). A server whose Trellix Agent services are stopped is named in a warning.', 'none - read-only, works during an install'),
+        @((Get-HelpButton 'Tick to update'), 'A switch in the frame of the installer list; it can be switched once an installer is ticked. On: exactly the servers the ticked installers would UPDATE are ticked - an older version is installed there and the package allows Update - and every other row is unticked. A server the package is not on is never ticked (Tick all would put it there too). "Updates only" is switched on with it. It works from the last check: a server not checked yet is not ticked, and is counted in the log line. With another installer ticked the servers are ticked afresh. It goes off by itself when the ticked rows are no longer those servers - a tick by hand, a check, an install - and leaves the ticks as they are; switched off by you, it unticks them.', 'none - nothing touches a server'),
+        @((Get-HelpButton 'Updates only'), 'The switch beside it, off at every start. On: INSTALL / UPDATE and STAGE ONLY leave out a package on every server that does not have it; the plan lists those rows as skip, with the reason. With two installers ticked, a server ticked for the update of one does not get a new install of the other. Switch it off where a new install is wanted.', 'part of the plan'),
         @(('<span class="btn">&#9745; Stop the Trellix Agent services first</span>'), 'A tick box above STAGE ONLY, off by default (StopTrellixAgentForInstall on the Settings tab; tick it where the agent blocks installs). Ticked: right after the re-check, INSTALL / UPDATE sets the two Trellix Agent services (masvc, macmnsvc) to Disabled and stops them on each server, under the install''s change record, before anything is copied - the field test (October 2026) saw installs fail and roll back with the agent running. A server where that fails is not installed; untick the box to install with the agent running. STAGE ONLY and UNINSTALL never touch the services.', 'part of INSTALL / UPDATE'),
-        @((Get-HelpButton 'STAGE ONLY  (ticked installers, ticked servers)' 'lightsteelblue'), 'Copies the ticked installers to C:\PatchStaging\software on the ticked servers and verifies them. Nothing is installed.', 'the plan'),
+        @((Get-HelpButton 'STAGE ONLY  (ticked installers, ticked servers)' 'lightsteelblue'), 'Copies the ticked installers to C:\WinRMToolkit\software on the ticked servers and verifies them. Nothing is installed.', 'the plan'),
         @((Get-HelpButton 'INSTALL / UPDATE  (ticked installers, ticked servers)' 'tomato'), 'Fresh check, then the ticked installers on the ticked servers, the reboot suppressed.', 'the plan, the change record, the pre-action confirmations (Settings tab), a re-check'),
         @((Get-HelpButton 'UNINSTALL (ticked products)' 'lightcoral'), 'Removes the products ticked in the inventory list.', 'the plan, the change record, the pre-action confirmations (Settings tab), a last confirmation naming every product, a re-check'),
-        @((Get-HelpButton 'Reboot (ticked)' 'khaki'), 'The O/S Patching console''s reboot: pending servers by default, refused while servicing runs. Afterwards the row says "restarting": the tool looks for WinRM on the server from 20 s on and runs the software check itself when it is back.', 'Yes/No per set, the change record'),
-        @(((Get-HelpButton 'Start Trellix Agent (ticked)' 'wheat') + ' ' + (Get-HelpButton 'Stop Trellix Agent (ticked)' 'wheat')), 'The two agent services on the ticked servers by hand: Start = Automatic and running (after the install and the reboot - the agent reports to ePO again), Stop = Disabled and stopped. Fresh status first; servers without the agent or already in that state are skipped; Start is refused while an OS patch run is still open on the server. Each server keeps its own record (Application event 940, C:\PatchStaging\change-log.txt).', 'a Yes/No naming the servers (No is the default), the change record of ''Trellix Agent services'' (a change record or a maintenance activity by default)'),
+        @((Get-HelpButton 'Reboot (ticked)' 'khaki'), 'The O/S Patching console''s reboot: pending servers by default, refused while servicing runs. Afterwards the row says "restarting": the tool looks for WinRM on the server from 20 s on and runs the software check itself when it is back.', 'Yes/No per set, the change record, then who is logged on: Message and reboot in 60 s, Reboot now, or Abort (the O/S Patching Help has the details)'),
+        @(((Get-HelpButton 'Start Trellix Agent (ticked)' 'wheat') + ' ' + (Get-HelpButton 'Stop Trellix Agent (ticked)' 'wheat')), 'The two agent services on the ticked servers by hand: Start = Automatic and running (after the install and the reboot - the agent reports to ePO again), Stop = Disabled and stopped. Fresh status first; servers without the agent or already in that state are skipped; Start is refused while an OS patch run is still open on the server. Each server keeps its own record (Application event 940, C:\WinRMToolkit\change-log.txt).', 'a Yes/No naming the servers (No is the default), the change record of ''Trellix Agent services'' (a change record or a maintenance activity by default)'),
         @((Get-HelpButton 'Register...'), 'Next to each * NEW installer in the yellow box under the installer list (a .msi or .exe in any folder under software\ that no package claims yet): a form filled from the file, checked as you type, written into data\software-packages.psd1. Uninstall starts ticked: unticked, the product is protected and UNINSTALL refuses it.', 'none - nothing touches a server'),
         @((Get-HelpButton 'Software library...'), ('Above the installer list: every package with what its newest installer would do on the servers shown - how many to update, to install, already current, and the newest version deployed. Yellow = the library holds a newer version than some servers have, green = current on every server that has it, red = installer blocked, grey = not checked yet, or on no server. Tick up to {0} to show as grid columns and in the installer list; Tick most to do ticks the packages with the most servers to update or install, OK shows the ticked packages in the console and closes the window. The choice is kept (settings\software-shown.json). Edit package... opens the selected package''s registration. Remove package... takes the selected package out of data\software-packages.psd1 and, asked separately, deletes its installer files from software\ (kept, they show as * NEW again); the removed entry is written to the log.' -f $script:Config.MaxSoftwareColumns), 'Remove package...: a Yes/No for the package and another for its files (No is the default); nothing touches a server'),
         @((Get-HelpButton 'Edit...'), 'Next to each installer in the installer list: its package in the same form, filled from the entry. Save changes rewrites only that entry in data\software-packages.psd1 (its comments and any field the form does not show are kept).', 'none - nothing touches a server'),
         @((Get-HelpButton 'Change log'), 'Every install, removal and reboot this tool made, with its change record (changes\change-log.csv).', 'none'),
-        @((Get-HelpButton 'Where do I get software?'), 'Download and silent-install notes, VMware Tools first.', 'none'),
+        @((Get-HelpButton 'Where do I get software?'), 'The two companion tools for the internet-side PC and the picture of the two sides, with Open companion folder; then download and silent-install notes, VMware Tools first.', 'none'),
         @((Get-HelpButton 'Report (HTML + CSV)'), 'reports\Software-<date>.html and .csv: package verdicts, removal candidates, every installed product, the server inventory, the licensing models, totals and servers, the change log. The HTML prints to PDF from the browser.', 'none'),
         @((Get-HelpButton 'Licensing (shown)'), 'The licensing of the servers shown as a page: the models (Windows Server per core or per processor, Standard''s two VMs per core set, the per-VM option, SQL Server per core or Server + CAL, Exchange, RDS CALs, Office), the totals, one row per server. Check software collects it.', 'works'))) }
     # Register... on an .exe: the setup program that built it decides the silent switches (one row per program the form knows)
@@ -3250,7 +3390,7 @@ function Get-SoftwareHelpHtml {
     $sections += @{ Heading = 'What happens on the server'; Lines = @(
         'The run script checks, once: no toolkit task running, nothing servicing (dism, busy TiWorker, Windows Update), Windows Installer idle, enough free disk.',
         'Then per item: the staged file''s SHA256 and signer again, the hardware again, the installed version again - then the command line is built from software-packages.psd1 and queued as a one-shot SYSTEM task in \WinRMToolkit\.',
-        ('The tool asks every {0} s. A finished item is recorded on the server (result file, Application event 910, C:\PatchStaging\change-log.txt) and the next one starts. Exit 0, 3010 and 1641 count as success; 3010 = reboot with the OS patches.' -f $script:Config.SoftwarePollSec),
+        ('The tool asks every {0} s. A finished item is recorded on the server (result file, Application event 910, C:\WinRMToolkit\change-log.txt) and the next one starts. Exit 0, 3010 and 1641 count as success; 3010 = reboot with the OS patches.' -f $script:Config.SoftwarePollSec),
         ('After {0} min (SoftwareTimeoutMin) the items that never started are withdrawn and a running one is reported UNKNOWN: it carries on; Check shows its state and exit code in the Toolkit task column (an exit 3010 counts as a pending reboot) and, once it has finished, adds its real result to the change log on this PC (once); the next software run on that server records it there (event 910, change-log.txt).' -f $script:Config.SoftwareTimeoutMin),
         'If the window is closed or the connection is lost, nothing new starts on its own; the next run records what was left behind.') }
     return (New-DetailsHtml -Title 'Software console: what the rows, cells and buttons mean' -Subtitle 'every example is drawn the way the window draws it' -Console 'Software' -Facts @(@('Packages', @((Get-SoftwareCatalogue).Packages | Where-Object { $_ }).Count), @('Installer files', @($script:SoftwareFiles).Count), @('Decision functions', 'Get-SoftwareVerdict, Get-UninstallVerdict')) -Sections $sections)
@@ -3281,7 +3421,7 @@ function Export-SoftwareReport {
         if ($lights -contains 'Red') { $light = 'Red'; $state = 'installer blocked' } elseif ($lights -contains 'Amber') { $light = 'Amber'; $state = $(if ($sum.Go) { 'update ready' } else { 'behind - Update not allowed, or the versions cannot be compared' }) } elseif ($sum.Waiting -gt 0) { $state = 'a toolkit task is running on the server - check again when it has finished' } elseif ($lights -contains 'Green') { $light = 'Green'; $state = 'current for the packages installed' } elseif ($sum.Checked) { $state = 'no package of the library installed' }
         if ($st -and -not $st.Reachable) { $light = 'Grey'; $state = 'unreachable: ' + $st.Error }
         $summary.Add([pscustomobject]@{ Server = $name; Light = $light; State = $state; Hardware = (Get-ServerManufacturer -Server $name); Staged = $(if ($st -and $st.Reachable) { @($st.Staged).Count } else { '' }); Packages = $sum.Text; 'To do' = ($sum.Todo -join '; ') })
-        # every product of the server - the report is the inventory too (owner's ask 2026-11-06) - and the server's facts
+        # every product of the server - the report is the inventory too - and the server's facts
         $sv = $script:ServerStatus[$name]; $inv = Get-CollectorResult -Name 'Inventory' -Server $name
         foreach ($r in $mineRows) { $inventory.Add([pscustomobject]@{ Server = $name; Product = $r.Product; Version = $r.Version; Publisher = $r.Publisher; Installed = $r.Installed; Verdict = $r.Verdict; Use = (Get-ProductUse -Row $r); Reason = $r.Reason; Light = $r.Light }) }
         $facts.Add([pscustomobject]@{ Server = $name; OS = $(if ($sv -and $sv.Reachable) { Get-ShortOsName $sv.Caption } else { '' }); Build = $(if ($sv -and $sv.Reachable) { [string]$sv.Build } else { '' }); '.NET' = $(if ($inv -and $inv.Reachable) { [string]$inv.NetFramework } else { '' }); 'SQL Server' = $(if ($inv -and $inv.Reachable) { @($inv.SqlInstances) -join '; ' } else { '' }); Exchange = $(if ($inv -and $inv.Reachable) { [string]$inv.Exchange } else { '' }); 'Roles and features' = $(if ($inv -and $inv.Reachable) { Get-RoleSummary -Inventory $inv -Full } else { '' }); Products = $mineRows.Count })
@@ -3325,7 +3465,7 @@ function New-SoftwareConsole {
         if ($script:Gui['Busy']) { Show-BusyOffer 'Busy - the details window is available again when the current action finishes'; return }
         if ($this.SelectedItems.Count -gt 0) { Show-SoftwareDetails -Name $this.SelectedItems[0].Text }
     })
-    $lv.Add_ItemChecked({ if ($script:Gui['SoftwareRebuilding']) { return }; $script:Gui['SoftwareCount'].Text = ('{0} server row(s) shown, {1} ticked' -f $this.Items.Count, $this.CheckedItems.Count); Start-SoftwareInventoryRefresh })
+    $lv.Add_ItemChecked({ if ($script:Gui['SoftwareRebuilding'] -or $script:GridSorting) { return }; $script:Gui['SoftwareCount'].Text = ('{0} server row(s) shown, {1} ticked' -f $this.Items.Count, $this.CheckedItems.Count); if (-not $script:GridProgrammatic) { Update-SoftwareTickSwitch }; Start-SoftwareInventoryRefresh })
     $head = New-GridHeader -Heading 'SERVERS' -Detail '0 server row(s) shown, 0 ticked' -Tip 'One column per package; double-click a row for its page'
     $split.Panel1.Controls.Add($lv); $split.Panel1.Controls.Add($head.Panel); $lv.BringToFront()
     $script:Gui['SoftwareServerGrid'] = $lv; $script:Gui['SoftwareCount'] = $head.Info
@@ -3339,12 +3479,12 @@ function New-SoftwareConsole {
     $script:Gui['Tips'].SetToolTip($filter, 'Part of a product, publisher or server name (plain text)')
     $filter.Add_TextChanged({ Start-SoftwareInventoryRefresh })
     $invAll = New-Object System.Windows.Forms.CheckBox; $invAll.Text = 'Show all products'; $invAll.AutoSize = $true; $invAll.Location = New-Object System.Drawing.Point(285, 6)
-    $invAll.Checked = $true   # every product at start (owner's ask 2026-11-06); untick for only the products needing attention
+    $invAll.Checked = $true   # every product at start; untick for only the products needing attention
     $script:Gui['Tips'].SetToolTip($invAll, 'Unticked: only products needing attention, or dormant')
     $invAll.Add_CheckedChanged({ Update-SoftwareInventoryGrid })
     $strip.Controls.AddRange(@($fl, $filter, $invAll))   # no colour key on the panel: the heading's tool tip and the Help page carry it
     $invGrid = New-ConsoleGrid -Columns @(@{ Name = 'Server'; Width = 150 }, @{ Name = 'Product'; Width = 280 }, @{ Name = 'Version'; Width = 105 }, @{ Name = 'Publisher'; Width = 150 }, @{ Name = 'Installed'; Width = 80 }, @{ Name = 'Verdict'; Width = 80 }, @{ Name = 'Use'; Width = 150 }, @{ Name = 'Removal'; Width = 85 }, @{ Name = 'Reason'; Width = 380; Fill = $true })
-    $invGrid.Add_ItemChecked({ if ($script:Gui['SoftwareInvRebuilding']) { return }; Update-SoftwareInvLabel })
+    $invGrid.Add_ItemChecked({ if ($script:Gui['SoftwareInvRebuilding'] -or $script:GridSorting) { return }; Update-SoftwareInvLabel })
     $invPanel.Controls.Add($invGrid); $invPanel.Controls.Add($strip); $invPanel.Controls.Add($invHead.Panel); $invGrid.BringToFront()
     $split.Panel2.Controls.Add($invPanel)
     $script:Gui['SoftwareInvGrid'] = $invGrid; $script:Gui['SoftwareInvLabel'] = $invHead.Info; $script:Gui['SoftwareInvFilter'] = $filter; $script:Gui['SoftwareInvAll'] = $invAll
@@ -3356,37 +3496,63 @@ function New-SoftwareConsole {
     $right = New-Object System.Windows.Forms.Panel
     $right.Dock = 'Right'; $right.Width = 420; $right.Padding = New-Object System.Windows.Forms.Padding(8); $right.AutoScroll = $true
     $tab.Controls.Add($right)
-    $script:Gui['RightPanels'] += $right   # the window's first size shows every control of it (Set-ToolkitStartSize)
+    $script:Gui['RightPanels'] += $right   # the window's first size shows every control of it (Get-ToolkitStartSize)
+    # ---- what to deploy, in one frame: two switches, then the installer list.
+    # Tick to update: on, the ticked servers are exactly those the ticked installers would update (Set-SoftwareUpdateTicks).
+    # It can be switched once an installer is ticked, and goes off by itself when the ticks are no longer those servers
+    # (Update-SoftwareTickSwitch).
+    # Updates only: on, INSTALL / UPDATE and STAGE ONLY leave out every NEW install - a package goes only where an older
+    # copy of it is.  Off at every start; Tick to update switches it on.
+    $deploy = New-Object System.Windows.Forms.Panel
+    $deploy.Location = New-Object System.Drawing.Point(10, 8); $deploy.Size = New-Object System.Drawing.Size(395, 150)
+    # the frame is painted, one pixel wide, and every control inside starts one pixel in
+    $deploy.Add_Paint({ $_.Graphics.DrawRectangle([System.Drawing.Pens]::Gray, 0, 0, ($this.ClientSize.Width - 1), ($this.ClientSize.Height - 1)) })
+    $deploy.Add_Resize({ $this.Invalidate() })
+    $right.Controls.Add($deploy); $script:Gui['SoftwareDeployBox'] = $deploy
+    $tickSwitch = New-GuiSwitch -Text 'Tick to update' -Tip 'On: the servers the ticked installers would update are ticked' -OnColour ([string]$script:Config.ConsoleColours['Software'])
+    $tickSwitch.Location = New-Object System.Drawing.Point(9, 4); $tickSwitch.Enabled = $false
+    $tickSwitch.Add_Click({ Invoke-SoftwareTickSwitch })
+    $updSwitch = New-GuiSwitch -Text 'Updates only' -Tip 'On: a package is not installed where it is missing' -OnColour ([string]$script:Config.ConsoleColours['Software'])
+    $updSwitch.Location = New-Object System.Drawing.Point(($tickSwitch.Right + 22), 4)
+    $deploy.Controls.AddRange(@($tickSwitch, $updSwitch))
+    $script:Gui['SoftwareTickUpdate'] = $tickSwitch; $script:Gui['SoftwareUpdatesOnly'] = $updSwitch
+    foreach ($ruleTop in 31, 60) {   # a line under the switches, and one over the list
+        $rule = New-Object System.Windows.Forms.Panel
+        $rule.Location = New-Object System.Drawing.Point(1, $ruleTop); $rule.Size = New-Object System.Drawing.Size(393, 1); $rule.BackColor = 'Silver'; $rule.Anchor = 'Top, Left, Right'
+        $deploy.Controls.Add($rule)
+    }
     $lblP = New-Object System.Windows.Forms.Label
-    $lblP.Text = 'Installers (tick the version to deploy):'; $lblP.Location = New-Object System.Drawing.Point(10, 8); $lblP.AutoSize = $true
-    $right.Controls.Add($lblP)
+    $lblP.Text = 'Installers (tick the version to deploy):'; $lblP.Location = New-Object System.Drawing.Point(5, 39); $lblP.AutoSize = $true
+    $deploy.Controls.Add($lblP)
     # a big library: the list shows at most MaxSoftwareColumns packages; the library window picks which, and shows them all
-    $libBtn = New-GuiButton -Text 'Software library...' -X 235 -Y 3 -W 170 -H 24 -ReadOnly -Tip 'Every package and what it would do on the servers shown' -OnClick {
+    $libBtn = New-GuiButton -Text 'Software library...' -X 232 -Y 34 -W 160 -H 24 -ReadOnly -Tip 'Every package and what it would do on the servers shown' -OnClick {
         Invoke-GuiAction -Name 'Software library' -ReadOnly -Action { Show-SoftwareLibrary } }
     $libBtn.Anchor = 'Top, Right'   # stays at the right edge when the divider widens the panel
-    $right.Controls.Add($libBtn); $script:Gui['SoftwareLibraryButton'] = $libBtn
+    $deploy.Controls.Add($libBtn); $script:Gui['SoftwareLibraryButton'] = $libBtn
     # the installer list: one row per installer - tick box, details, its own Edit... (Update-SoftwarePackageList)
     $pkgRows = New-Object System.Windows.Forms.Panel
-    $pkgRows.Location = New-Object System.Drawing.Point(10, 30); $pkgRows.Size = New-Object System.Drawing.Size(395, 90)
-    $pkgRows.BorderStyle = 'FixedSingle'; $pkgRows.BackColor = 'White'; $pkgRows.AutoScroll = $true
+    $pkgRows.Location = New-Object System.Drawing.Point(1, 61); $pkgRows.Size = New-Object System.Drawing.Size(393, 88)
+    $pkgRows.Anchor = 'Top, Left, Right'; $pkgRows.BackColor = 'White'; $pkgRows.AutoScroll = $true
     $script:Gui['SoftwareTicks'] = @{}
     # a tick redraws the package columns a moment later (one redraw for several quick ticks)
     $colTimer = New-Object System.Windows.Forms.Timer; $colTimer.Interval = 200
     $colTimer.Add_Tick({ $this.Stop(); Update-SoftwareServerGrid })
     $script:Gui['SoftwareColumnTimer'] = $colTimer
-    $right.Controls.Add($pkgRows)
+    $deploy.Controls.Add($pkgRows)
     $script:Gui['SoftwarePackageRows'] = $pkgRows
-    $lblFolder = New-Object System.Windows.Forms.Label
-    $lblFolder.Location = New-Object System.Drawing.Point(10, 124); $lblFolder.Size = New-Object System.Drawing.Size(395, 34); $lblFolder.ForeColor = 'Gray'
-    $right.Controls.Add($lblFolder)
-    $script:Gui['SoftwareFolderLabel'] = $lblFolder
+    # an installer that cannot be offered: one dark red line under the frame, there only while there is one
+    # (Update-SoftwarePackageList); the controls underneath make room for it (Update-SoftwareNewPanel)
+    $lblOdd = New-Object System.Windows.Forms.Label
+    $lblOdd.Location = New-Object System.Drawing.Point(10, 162); $lblOdd.Size = New-Object System.Drawing.Size(395, 18); $lblOdd.ForeColor = 'DarkRed'; $lblOdd.AutoEllipsis = $true; $lblOdd.Visible = $false
+    $right.Controls.Add($lblOdd)
+    $script:Gui['SoftwareNotUsableLabel'] = $lblOdd
     # NEW installers: one row each, with its own Register button, in a yellow box filled by Update-SoftwareNewPanel; the
     # controls underneath move down by the box's height (it is hidden when nothing is new)
     $newPanel = New-Object System.Windows.Forms.Panel
     $newPanel.Location = New-Object System.Drawing.Point(10, 162); $newPanel.Size = New-Object System.Drawing.Size(395, 0)
     $newPanel.BackColor = 'LightYellow'; $newPanel.BorderStyle = 'FixedSingle'; $newPanel.AutoScroll = $true; $newPanel.Visible = $false
     $right.Controls.Add($newPanel)
-    $script:Gui['SoftwareNewPanel'] = $newPanel
+    $script:Gui['SoftwareNewPanel'] = $newPanel; $script:Gui['SoftwareNewTop'] = 162
     # a row's Register... / Edit... only records the job: the form opens a moment later, after the click has finished,
     # because saving rebuilds the rows - and with them the very button that was clicked
     $regTimer = New-Object System.Windows.Forms.Timer; $regTimer.Interval = 50
@@ -3400,14 +3566,14 @@ function New-SoftwareConsole {
     $script:Gui['SoftwareRegisterTimer'] = $regTimer
 
     $right.Controls.Add((New-GuiButton -Text 'Open software folder' -X 10 -Y 162 -W 135 -ReadOnly -Tip 'Opens the \software folder in Explorer' -OnClick {
-        Invoke-GuiAction -Name 'Open software folder' -ReadOnly -Action { Invoke-Item -LiteralPath $script:Config.SoftwareFolder } }))
+        Invoke-GuiAction -Name 'Open software folder' -NoRepaint -ReadOnly -Action { Invoke-Item -LiteralPath $script:Config.SoftwareFolder } }))
     $right.Controls.Add((New-GuiButton -Text 'Change log' -X 150 -Y 162 -W 85 -ReadOnly -Tip 'Every install, removal and reboot with its change record' -OnClick {
-        Invoke-GuiAction -Name 'Change log' -ReadOnly -Action { Show-ChangeLogWindow } }))
-    $right.Controls.Add((New-GuiButton -Text 'Where do I get software?' -X 240 -Y 162 -W 165 -ReadOnly -Tip 'Download and silent-install notes, VMware Tools first' -OnClick {
+        Invoke-GuiAction -Name 'Change log' -NoRepaint -ReadOnly -Action { Show-ChangeLogWindow } }))
+    $right.Controls.Add((New-GuiButton -Text 'Where do I get software?' -X 240 -Y 162 -W 165 -ReadOnly -Tip 'The companion tools, or by hand; silent-install notes' -OnClick {
         Invoke-GuiAction -Name 'Software how-to' -ReadOnly -Action {
             if (-not (Test-GuiDialogAllowed 'The how-to window')) { return }
-            $page = New-DetailsHtml -Title 'Where do I get software?' -Subtitle 'do this on a machine that has internet, then copy the files into the software sub-folders' -Console 'Software' -Sections @(@{ Heading = ''; Html = (ConvertTo-HtmlFromNotes -Text $script:SoftwareHowTo) })
-            Show-DetailsWindow -Title 'Finding and downloading software' -Html $page } }))
+            $page = New-HowToHtml -Title 'Where do I get software?' -Subtitle 'on a machine that has internet: the companion tools, or by hand - then the files are carried into the software sub-folders' -Console 'Software' -Notes $script:SoftwareHowTo
+            Show-DetailsWindow -Title 'Finding and downloading software' -Html $page -Actions @((Get-CompanionFolderAction)) } }))
 
     # the Trellix Agent (field test, October 2026): ticked, INSTALL / UPDATE sets the two ePO agent services to Disabled and
     # stops them on each server before the install; the two wheat buttons under the Reboot row start or stop them by hand
@@ -3421,7 +3587,7 @@ function New-SoftwareConsole {
             if ($servers.Count -eq 0 -or $files.Count -eq 0) { $null = Show-PatcherMessage -Text 'Tick at least one server and one installer first.' -Icon 'Warning'; return }
             $servers = @(Confirm-ServerLocks -Servers $servers -Action 'Stage software'); if ($servers.Count -eq 0) { return }   # the update lock of each server (15-Sessions.ps1)
             $r = @()
-            try { $r = @(Install-SoftwareOnServers -ComputerName $servers -Files $files -StageOnly | Where-Object { $_ -is [psobject] -and $_.PSObject.Properties['Success'] }) } finally { Complete-ServerLocks -Servers $servers -Release }
+            try { $r = @(Install-SoftwareOnServers -ComputerName $servers -Files $files -StageOnly -UpdatesOnly:(Test-SoftwareUpdatesOnly) | Where-Object { $_ -is [psobject] -and $_.PSObject.Properties['Success'] }) } finally { Complete-ServerLocks -Servers $servers -Release }
             if ($r.Count -gt 0) { $null = Show-PatcherMessage -Title 'Staging finished' -Text ("Staged: {0}`nFailed: {1}`n`nDetails are in the log." -f @($r | Where-Object { $_.Success }).Count, @($r | Where-Object { -not $_.Success }).Count) }
         } }))
     $btnInstall = New-GuiButton -Text 'INSTALL / UPDATE  (ticked installers, ticked servers)' -X 10 -Y 268 -W 395 -H 52 -Colour 'Tomato' -Tip 'Fresh check, the plan, the change record; no reboot' -OnClick {
@@ -3430,7 +3596,7 @@ function New-SoftwareConsole {
             if ($servers.Count -eq 0 -or $files.Count -eq 0) { $null = Show-PatcherMessage -Text 'Tick at least one server and one installer first.' -Icon 'Warning'; return }
             $servers = @(Confirm-ServerLocks -Servers $servers -Action 'Software install'); if ($servers.Count -eq 0) { return }   # the update lock of each server (15-Sessions.ps1)
             $r = @()
-            try { $r = @(Install-SoftwareOnServers -ComputerName $servers -Files $files | Where-Object { $_ -is [psobject] -and $_.PSObject.Properties['Success'] }) } finally { Complete-ServerLocks -Servers $servers -Changed @($r | ForEach-Object { [string]$_.Server }) }   # the lock stays where this run did something
+            try { $r = @(Install-SoftwareOnServers -ComputerName $servers -Files $files -UpdatesOnly:(Test-SoftwareUpdatesOnly) | Where-Object { $_ -is [psobject] -and $_.PSObject.Properties['Success'] }) } finally { Complete-ServerLocks -Servers $servers -Changed @($r | ForEach-Object { [string]$_.Server }) }   # the lock stays where this run did something
             if ($r.Count -gt 0) { $null = Show-PatcherMessage -Title 'Software run finished' -Text ("Installed OK: {0}`nFailed or unknown: {1}`nNeed a reboot: {2}`n`nThe reboot was suppressed: take it with the OS patches ('Reboot (ticked)'). Details are in the log and the change log." -f @($r | Where-Object { $_.Success }).Count, @($r | Where-Object { -not $_.Success }).Count, @($r | Where-Object { $_.RebootRequired }).Count) }
         } }
     $btnInstall.Font = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold)
@@ -3473,10 +3639,10 @@ function New-SoftwareConsole {
             try { $null = Set-TrellixAgentOnServers -ComputerName $servers -Mode stop } finally { Complete-ServerLocks -Servers $servers -Release }
         } }))
     $right.Controls.Add((New-GuiButton -Text 'Report (HTML + CSV)' -X 10 -Y 448 -W 195 -H 30 -ReadOnly -Tip 'reports\Software-<date>.html and .csv for the servers shown' -OnClick {
-        Invoke-GuiAction -Name 'Software report' -ReadOnly -Action { Show-ReportDone -Report (Export-SoftwareReport) } }))
-    $right.Controls.Add((New-GuiButton -Text 'Open reports folder' -X 210 -Y 448 -W 195 -H 30 -ReadOnly -OnClick { Invoke-GuiAction -Name 'Open reports folder' -ReadOnly -Action { Open-ReportFolder } }))
+        Invoke-GuiAction -Name 'Software report' -NoRepaint -ReadOnly -Action { Show-ReportDone -Report (Export-SoftwareReport) } }))
+    $right.Controls.Add((New-GuiButton -Text 'Open reports folder' -X 210 -Y 448 -W 195 -H 30 -ReadOnly -OnClick { Invoke-GuiAction -Name 'Open reports folder' -NoRepaint -ReadOnly -Action { Open-ReportFolder } }))
     $right.Controls.Add((New-GuiButton -Text 'Today''s log' -X 10 -Y 484 -W 195 -H 30 -ReadOnly -Tip 'Opens logs\Patcher-YYYYMMDD.log in Notepad' -OnClick {
-        Invoke-GuiAction -Name 'Open log' -ReadOnly -Action {
+        Invoke-GuiAction -Name 'Open log' -NoRepaint -ReadOnly -Action {
             if (-not (Test-Path -LiteralPath (Get-PatchLogPath))) { Write-PatchLog 'Log file created' 'INFO' }
             Start-Process notepad.exe -ArgumentList ('"{0}"' -f (Get-PatchLogPath)) } }))
     $right.Controls.Add((New-GuiButton -Text 'Licensing (shown)' -X 10 -Y 484 -W 195 -H 30 -ReadOnly -Tip 'Licensing models, activation, KMS and RD licensing as a page' -OnClick {
@@ -3492,7 +3658,7 @@ function New-SoftwareConsole {
     # the Trellix box and buttons: a band each, taken away - the gap closed - while Trellix is not in use (Update-TrellixShown)
     Add-PanelBand -Panel $right -Controls @($script:Gui['TrellixStopBoxSoftware']) -Height 20 -Kind 'Trellix'   # STAGE ONLY then 6 px under the folder buttons (they end at 202)
     Add-PanelBand -Panel $right -Controls @($right.Controls | Where-Object { $_ -is [System.Windows.Forms.Button] -and $_.Text -like '*Trellix Agent (ticked)' }) -Height 36 -Kind 'Trellix'
-    $below = @(); foreach ($c in $right.Controls) { if ($c.Top -ge 162 -and -not [object]::ReferenceEquals($c, $newPanel)) { $below += , @($c, $c.Top) } }
+    $below = @(); foreach ($c in $right.Controls) { if ($c.Top -ge 162 -and -not [object]::ReferenceEquals($c, $newPanel) -and -not [object]::ReferenceEquals($c, $lblOdd)) { $below += , @($c, $c.Top) } }
     $script:Gui['SoftwareBelowNew'] = $below
 
     # ---- toolbar ----
@@ -3515,8 +3681,8 @@ function New-SoftwareConsole {
             Update-SoftwareFacts -ComputerName $all
             Show-TrellixAgentWarning -Servers $all
         } }))
-    $toolbar.Controls.Add((New-GuiButton -Text 'Tick all' -X 720 -Y 8 -W 70 -ReadOnly -OnClick { Set-GridChecks -Grid $script:Gui['SoftwareServerGrid'] -Checked $true; $g = $script:Gui['SoftwareServerGrid']; $script:Gui['SoftwareCount'].Text = ('{0} server row(s) shown, {1} ticked' -f $g.Items.Count, $g.CheckedItems.Count); Start-SoftwareInventoryRefresh }))
-    $toolbar.Controls.Add((New-GuiButton -Text 'Untick all' -X 795 -Y 8 -W 80 -ReadOnly -OnClick { Set-GridChecks -Grid $script:Gui['SoftwareServerGrid'] -Checked $false; $g = $script:Gui['SoftwareServerGrid']; $script:Gui['SoftwareCount'].Text = ('{0} server row(s) shown, {1} ticked' -f $g.Items.Count, $g.CheckedItems.Count); Start-SoftwareInventoryRefresh }))
+    $toolbar.Controls.Add((New-GuiButton -Text 'Tick all' -X 720 -Y 8 -W 70 -ReadOnly -OnClick { Set-GridChecks -Grid $script:Gui['SoftwareServerGrid'] -Checked $true; $g = $script:Gui['SoftwareServerGrid']; $script:Gui['SoftwareCount'].Text = ('{0} server row(s) shown, {1} ticked' -f $g.Items.Count, $g.CheckedItems.Count); Update-SoftwareTickSwitch; Start-SoftwareInventoryRefresh }))
+    $toolbar.Controls.Add((New-GuiButton -Text 'Untick all' -X 795 -Y 8 -W 80 -ReadOnly -OnClick { Set-GridChecks -Grid $script:Gui['SoftwareServerGrid'] -Checked $false; $g = $script:Gui['SoftwareServerGrid']; $script:Gui['SoftwareCount'].Text = ('{0} server row(s) shown, {1} ticked' -f $g.Items.Count, $g.CheckedItems.Count); Update-SoftwareTickSwitch; Start-SoftwareInventoryRefresh }))
 
     # ---- banner ----
     $null = New-ConsoleBanner -Tab $tab -Console 'Software' -Title ("{0}'S SOFTWARE SHED" -f $script:Config.OperatorName.ToUpper()) -Subtitle 'deploy, update, remove - the reboot waits for the OS patches'

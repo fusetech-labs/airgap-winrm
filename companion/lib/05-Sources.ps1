@@ -15,7 +15,8 @@
 #                  file, and so does the link's digest; a SHA256 comes
 #                  with the files of the newer delivery service
 #    vmware-tools  packages.vmware.com/tools: the version map (which Tools
-#                  each ESXi line ships), the releases index, the x64 folder
+#                  each ESXi line ships), the releases index, the x64 (or
+#                  arm) folder
 #    url           a fixed link (always the current version): size and date
 #                  from the headers, the version read from inside the file
 #                  after the download
@@ -132,7 +133,8 @@ function Get-CatalogPage {
 function Search-UpdateCatalog {
     # Every row of a search.  The catalogue shows 25 rows a page, and a search by a long product name is wide (the Server
     # 2025 name brings dynamic updates and other months too: 26 rows on 2026-11-11), so a full page is followed by the
-    # next (&p=1 ...) - the wanted row must never be lost to the page break.  At most CatalogMaxPages pages.
+    # next (&p=1 ...) - the wanted row must never be lost to the page break.  At most 4 pages (a CatalogMaxPages in
+    # $script:Config, which ships without one, replaces the 4).
     param([Parameter(Mandatory = $true)][string]$Query)
     $base = '{0}/Search.aspx?q={1}' -f $script:Config.CatalogUrl.TrimEnd('/'), [uri]::EscapeDataString($Query)
     $maxPages = 4; if ($script:Config.CatalogMaxPages) { $maxPages = [math]::Max(1, [int]$script:Config.CatalogMaxPages) }
@@ -261,6 +263,15 @@ function New-Candidate {
     return [pscustomobject]$c
 }
 
+function Get-CatalogMonthRows {
+    # The rows of one month's search that are the product for this target: the search, the title pattern, and the
+    # month at the head of the title ("2026-12 Cumulative Update for ...").
+    param($Target, [Parameter(Mandatory = $true)][string]$Month)
+    $p = $Target.Product
+    $query = $p.Query.Replace('{month}', $Month).Replace('{product}', $Target.CatalogProduct).Replace('{arch}', [string]$script:Environment.Architecture)
+    return @(Select-CatalogRows -Target $Target -Rows @(Search-UpdateCatalog -Query $query) | Where-Object { $_.Title -like ($Month + ' *') })
+}
+
 function Get-CatalogCandidates {
     # The newest cumulative update of this product for this build: the months searched newest first until one is found.
     # A .NET month may hold several rollups (3.5 and 4.8 / 3.5 and 4.8.1 / 3.5, 4.7.2 and 4.8): those that fit the
@@ -269,8 +280,7 @@ function Get-CatalogCandidates {
     $p = $Target.Product
     $arch = [string]$script:Environment.Architecture
     foreach ($month in Get-CatalogMonths) {
-        $query = $p.Query.Replace('{month}', $month).Replace('{product}', $Target.CatalogProduct).Replace('{arch}', $arch)
-        $rows = @(Select-CatalogRows -Target $Target -Rows @(Search-UpdateCatalog -Query $query) | Where-Object { $_.Title -like ($month + ' *') })
+        $rows = @(Get-CatalogMonthRows -Target $Target -Month $month)
         if ($rows.Count -eq 0) { Write-PatchLog ("{0} for {1}: nothing for {2} - looking at the month before" -f $p.Name, $Target.For, $month) 'WHY'; continue }
         $out = @()
         if ($p.Lines) {
@@ -317,6 +327,8 @@ function Get-CatalogCandidates {
             # a month may hold more than one cumulative update: the monthly security release and an out-of-band release
             # after it.  Each is cumulative, so the newest includes the others and is the one to have.
             $r = Select-NewestCatalogRow -Rows $rows
+            # a rated product: the month and every cumulative update it holds are noted for the update ratings (08-Ratings.ps1)
+            if ($p.Ratings) { $script:CatalogMonth[$Target.Key] = [pscustomobject]@{ Target = $Target; Build = [int]$Target.Target; For = [string]$Target.For; Month = $month; Ratings = $true; Updates = @($rows | Where-Object { $_.KB } | ForEach-Object { [pscustomobject]@{ KB = [string]$_.KB; Released = $(if ($_.Updated) { $_.Updated.ToString('yyyy-MM-dd') } else { '' }) } }) } }
             $note = ''
             if ($rows.Count -gt 1) {
                 $others = @($rows | Where-Object { $_.Id -ne $r.Id } | ForEach-Object { '{0} ({1}, {2})' -f $_.KB, $(if ($_.Updated) { $_.Updated.ToString('yyyy-MM-dd') } else { 'no date' }), $_.Classification })
@@ -467,7 +479,9 @@ function Get-IndexCandidates {
     # LinkRegex runs over the index page with named groups: file (the link) and version.  The newest version is taken.
     # Where the link is not on that page:  FileUrl is a template for it ({version}: Firefox ESR - a version list, the
     # files elsewhere);  FilePage is a page of the file's own that holds the link (WinSCP - FilePageRegex picks it).
-    # ChecksumUrl / ChecksumRegex give the SHA256 the download must have (Get-PublishedSha256).
+    # ChecksumUrl / ChecksumRegex give the SHA256 the download must have (Get-PublishedSha256).  Where the link's file
+    # name is the same for every version, FileName ({version}) is the name the library keeps the file under, so the
+    # file of one version is never taken for the file of another.
     param($Target)
     $p = $Target.Product
     $pages = @{}
@@ -489,7 +503,8 @@ function Get-IndexCandidates {
     $size = [int64]0; $published = ''
     try { $head = Get-WebHead -Url $url; $size = [math]::Max([int64]0, [int64]$head.Length); $published = $head.LastModified }
     catch { if (-not $fresh) { throw }; Write-PatchLog ("{0}: the link's size could not be asked ({1}) - the published hash decides" -f $p.Name, (Get-ShortError $_)) 'WHY' }   # a link with a token may refuse HEAD
-    $sha = Get-PublishedSha256 -Product $p -Version $best.Version -FileName $name -Url $url -Pages $pages
+    $sha = Get-PublishedSha256 -Product $p -Version $best.Version -FileName $name -Url $url -Pages $pages   # by the link's own file name
+    if ($p.FileName) { $name = Expand-ProductTemplate -Template $p.FileName -Version $best.Version }
     return @(New-Candidate -Target $Target -Values @{ Title = ('{0} {1}' -f $p.Name, $best.Version); Version = $best.Version; FileName = $name; Url = $url; FreshFrom = $fresh; SizeBytes = $size; Published = $published; Sha256 = $sha; RemoteStamp = ('{0}|{1}' -f $size, $published); Reason = ('the newest version on {0}' -f $p.IndexUrl) })
 }
 
@@ -604,6 +619,7 @@ function Get-ProductCandidates {
     foreach ($t in @($Targets)) {
         $when = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
         Clear-CandidateResults -TargetKey $t.Key   # a new check: what an earlier download of this target came to no longer counts
+        if ($script:CatalogMonth.ContainsKey($t.Key)) { $script:CatalogMonth.Remove($t.Key) }
         if ($t.Problem) { $script:Checked[$t.Key] = @{ When = $when; Error = $t.Problem; Kind = 'setup' }; $script:Candidates[$t.Key] = @(); continue }
         if ($t.Waiting) { $script:Checked[$t.Key] = @{ When = $when; Error = ''; Kind = 'waiting' }; $script:Candidates[$t.Key] = @(); continue }   # a link to be given by hand: nothing to ask, nothing failed
         Set-GuiStatus ("Checking {0} for {1} ..." -f $Product.Name, $t.For)

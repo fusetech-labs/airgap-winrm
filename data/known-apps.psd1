@@ -16,11 +16,11 @@
     #  Latest         version string that counts as current ('' = unknown)
     #  CadenceMonths  how often the vendor normally releases (for "Stale")
     #  EOL            $true = the product line is end of life
-    #  Note           free text shown in the Reason column
+    #  Note           free text; in the Reason of an end-of-life product
     # =================================================================
     AsOf = '2026-06-01 (example values - verify against the vendor pages and update)'
     Apps = @(
-        @{ Match = '7-Zip*';                 Latest = '24.09';   CadenceMonths = 12; EOL = $false; Note = '7-zip.org' }
+        @{ Match = '7-Zip*';                 Latest = '26.06';   CadenceMonths = 12; EOL = $false; Note = '7-zip.org - 26.06 of 2026-11-06 (checked 2026-12-14)' }
         @{ Match = 'PuTTY*';                 Latest = '0.83';    CadenceMonths = 12; EOL = $false; Note = 'putty.org' }
         @{ Match = 'Notepad++*';             Latest = '8.7';     CadenceMonths = 3;  EOL = $false; Note = 'notepad-plus-plus.org' }
         @{ Match = 'WinSCP*';                Latest = '6.3';     CadenceMonths = 4;  EOL = $false; Note = 'winscp.net' }

@@ -25,8 +25,9 @@ function Get-RandomQuip { return (($script:Quips | Get-Random) -f $script:Config
 
 function New-GuiButton {
     # -ReadOnly buttons stay enabled while a download runs (they only look, never change the library).
-    # The colour is the meaning: blue asks a source (read-only), steel blue brings files into the library, coral removes,
-    # green saves on this PC, grey works on this PC.  Flat face, one-pixel edge in a darker shade of its own colour.
+    # The colour is the meaning: blue asks a source (changes nothing in the library), steel blue brings files into the
+    # library, coral removes, green saves on this PC, grey works on this PC.  Flat face, one-pixel edge in a darker
+    # shade of its own colour.
     param([string]$Text, [int]$X, [int]$Y, [int]$W = 150, [int]$H = 40, [string]$Colour = '', [scriptblock]$OnClick, [string]$Tip = '', [switch]$ReadOnly)
     $b = New-Object System.Windows.Forms.Button
     $b.Text = $Text; $b.Location = New-Object System.Drawing.Point($X, $Y); $b.Size = New-Object System.Drawing.Size($W, $H)

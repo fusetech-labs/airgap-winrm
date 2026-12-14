@@ -386,6 +386,47 @@ function ConvertTo-HtmlFromNotes {
     return $html.ToString()
 }
 
+function Get-ToolkitPictureHtml {
+    # One of the toolkit's own pictures (images\*.png) as part of a page: the PNG inside the page itself, so a saved
+    # page keeps it.  '' when the file is not there - the page then goes without.
+    param([string]$Image, [string]$Caption = '')
+    $path = Join-Path $script:RootFolder $Image
+    if (-not (Test-Path -LiteralPath $path)) { return '' }
+    $b64 = [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($path))
+    return ('<div class="pic"><img alt="{0}" src="data:image/png;base64,{1}"><div class="cap">{0}</div></div>' -f (ConvertTo-HtmlSafe $Caption), $b64)
+}
+
+function New-HowToHtml {
+    # The page behind "Where do I get patches?" and "Where do I get software?": the picture of the two sides of the air
+    # gap first, then the how-to text (ConvertTo-HtmlFromNotes), which starts with the companion tools.
+    param([string]$Title, [string]$Subtitle = '', [string]$Console = 'Patching', [string]$Notes = '')
+    $sections = @()
+    $pic = Get-ToolkitPictureHtml -Image 'images\12-across-the-air-gap.png' -Caption 'Across the air gap: the companion tools on the internet side, this toolkit on the offline side'
+    if ($pic) { $sections += @{ Heading = ''; Html = $pic } }
+    $sections += @{ Heading = ''; Html = (ConvertTo-HtmlFromNotes -Text $Notes) }
+    return (New-DetailsHtml -Title $Title -Subtitle $Subtitle -Console $Console -Sections $sections)
+}
+
+function Get-CompanionFolderAction {
+    # The extra button of a how-to window (Show-DetailsWindow -Actions): Explorer on the toolkit's companion\ folder,
+    # which holds the two tools for the internet-side PC.  What happened is said on the window's own bar.
+    return @{ Text = 'Open companion folder'; Width = 170; Tip = 'Opens the companion\ folder in Explorer'; OnClick = {
+        $said = Open-CompanionFolder
+        if ($script:Gui -and $script:Gui['DetailsHint']) { $script:Gui['DetailsHint'].Text = $said }
+    } }
+}
+
+function Open-CompanionFolder {
+    # Opens companion\ in Explorer and returns what to say about it; a folder that is not there is said, never an error.
+    $folder = Join-Path $script:RootFolder 'companion'
+    if (-not (Test-Path -LiteralPath $folder)) {
+        Write-PatchLog "No companion folder at $folder - it is part of the toolkit's download: $($script:Config.SourceUrl)" 'WARN'
+        return ('Not found: {0} - it is part of the download at {1}' -f $folder, $script:Config.SourceUrl)
+    }
+    try { Invoke-Item -LiteralPath $folder; return ('Opened: ' + $folder) }
+    catch { Write-PatchLog "The companion folder did not open: $(Get-ShortError $_)" 'ERROR'; return ('Not opened: ' + (Get-ShortError $_)) }
+}
+
 function ConvertTo-NotesInline {
     # Escapes a line of notes and marks web addresses and quoted names so they stand out.
     param([string]$Line)
@@ -412,7 +453,8 @@ function ConvertTo-GroupListHtml {
 
 function Export-ConsoleReport {
     # $Sections: array of hashtables @{ Name = 'Checks'; Rows = <objects>; Columns = @('Server', ...) } (a table, with a
-    #            CSV beside the page) or @{ Name; Groups = @(@{ Heading; Lines }) } (headed bullet lists, page only).
+    #            CSV beside the page), @{ Name; Groups = @(@{ Heading; Lines }) } (headed bullet lists, page only) or
+    #            @{ Name; Html } (ready-made HTML - a drawn picture, a list of links - page only; the caller has escaped it).
     #            A table may add [PageColumns] (the page shows these, the CSV keeps every column - a path the page splits
     #            into name and folder), [NoWrap], [Widths], [SoftBreak] and [FilterLinks] (its layout; ConvertTo-ReportTable).
     # $Summary : rows for the summary table at the top (any objects); $Notes: lines under the header.
@@ -457,6 +499,11 @@ function Export-ConsoleReport {
         if ($sec.ContainsKey('Groups')) {
             # headed bullet lists (the licensing counting rules): a section of the page, no CSV
             [void]$html.AppendLine('<section><h2>' + (ConvertTo-HtmlSafe $name) + '</h2>' + (ConvertTo-GroupListHtml -Groups @($sec.Groups)) + '</section>')
+            continue
+        }
+        if ($sec.ContainsKey('Html')) {
+            # ready-made HTML (a picture drawn by the console, a list of links): a section of the page, no CSV
+            [void]$html.AppendLine('<section class="keep"><h2>' + (ConvertTo-HtmlSafe $name) + '</h2>' + [string]$sec.Html + '</section>')
             continue
         }
         $rows = @($sec.Rows)

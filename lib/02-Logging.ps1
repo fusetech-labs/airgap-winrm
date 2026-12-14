@@ -10,7 +10,7 @@
 #
 #  Levels:  INFO  = normal chatter        OK    = something succeeded
 #           WARN  = look at this          ERROR = something failed
-#           CMD   = the exact command we are about to run (copy/paste it to
+#           CMD   = the exact command about to be run (copy/paste it to
 #                   reproduce by hand)   WHY   = explains the reasoning
 # =====================================================================
 
@@ -25,6 +25,8 @@
 #  Changed here: CR21-02 a log file another program holds open is tried
 #  again for the first line and once for each line after it; the one
 #  message names that cause, and the file is written again when it is free.
+#  Version 2.5: Get-OperatorIdentity reads the account of every other
+#  server from the list of accounts (ACCOUNTS, 05-WinRM.ps1).
 #  ---------------------------------------------------------------------
 #  HUMAN REVIEW  (fill in by hand and keep it in the file)
 #  Reviewer   : ____CF__________________________   Date : ___30-10-2026___________
@@ -34,10 +36,13 @@
 # =====================================================================
 
 function Get-OperatorIdentity {
-    # "CORP\operator" or "CORP\operator (WinRM as CORP\svc-patching)" when alternate credentials are set.
+    # "CORP\operator" or "CORP\operator (WinRM as CORP\svc-patching)" when the account of every other server has its
+    # password in this window (ACCOUNTS, 05-WinRM.ps1).  An account assigned to some servers only is not named here:
+    # the WinRM lines that use it name it themselves.
     $who = $script:Operator
     if (-not $who) { $who = "$env:USERDOMAIN\$env:USERNAME" }
-    if ($script:Credential -and $script:Credential.UserName -ne $who) { $who += " (WinRM as $($script:Credential.UserName))" }
+    $every = @($script:Accounts | Where-Object { $_ -and $_.Every -and $_.Credential })
+    if ($every.Count -gt 0 -and $every[0].Credential.UserName -ne $who) { $who += " (WinRM as $($every[0].Credential.UserName))" }
     return $who
 }
 
@@ -126,7 +131,7 @@ function Write-PatchLog {
             $box.AppendText($script:LogFileBroken + "`r`n")
         }
         $box.ScrollToCaret()
-        # Let the window repaint so the operator sees progress while we are busy.
+        # Let the window repaint so the operator sees progress while the tool is busy.
         [System.Windows.Forms.Application]::DoEvents()
     } elseif ($null -eq $box -and $Level -in 'WARN', 'ERROR') {
         # before the window exists (settings.json problems, a safeguard switched off at start-up): kept, and replayed into

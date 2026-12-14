@@ -32,11 +32,14 @@
 
 function Get-ToolkitScriptFiles {
     # The tool's own scripts - what Sign-Toolkit.ps1 signs: the launcher and lib\ (loaded at every start), then
-    # Sign-Toolkit.ps1 (run by hand).  Returns @{ Path; Runs }.
+    # Sign-Toolkit.ps1 (run by hand) and the scripts of tasks\ (the toolkit never runs one itself: Task Scheduler on
+    # the Commands tab puts them on servers).  Returns @{ Path; Runs; Loaded }.
     $lib = Join-Path $script:RootFolder 'lib'
-    $out = @([pscustomobject]@{ Path = (Join-Path $script:RootFolder 'Start-WinRMToolkit.ps1'); Runs = $true })
-    $out += @($script:LibFiles | ForEach-Object { [pscustomobject]@{ Path = (Join-Path $lib $_); Runs = $true } })
-    $out += [pscustomobject]@{ Path = (Join-Path $script:RootFolder 'Sign-Toolkit.ps1'); Runs = $false }
+    $out = @([pscustomobject]@{ Path = (Join-Path $script:RootFolder 'Start-WinRMToolkit.ps1'); Runs = $true; Loaded = 'at start' })
+    $out += @($script:LibFiles | ForEach-Object { [pscustomobject]@{ Path = (Join-Path $lib $_); Runs = $true; Loaded = 'at start' } })
+    $out += [pscustomobject]@{ Path = (Join-Path $script:RootFolder 'Sign-Toolkit.ps1'); Runs = $false; Loaded = 'by hand' }
+    $tasks = Join-Path $script:RootFolder 'tasks'
+    if (Test-Path -LiteralPath $tasks) { $out += @(Get-ChildItem -LiteralPath $tasks -Filter '*.ps1' -File | Sort-Object Name | ForEach-Object { [pscustomobject]@{ Path = $_.FullName; Runs = $false; Loaded = 'on the servers' } }) }
     return $out
 }
 
@@ -46,7 +49,7 @@ function Get-ToolkitSignatureRows {
     # signer is in Trusted Publishers here) feed the verdict of the next start (Get-ScriptLoadVerdict).
     $rows = @()
     foreach ($f in @(Get-ToolkitScriptFiles)) {
-        $r = [ordered]@{ Light = 'Grey'; File = $f.Path.Substring($script:RootFolder.Length).TrimStart('\'); Loaded = $(if ($f.Runs) { 'at start' } else { 'by hand' }); Blocked = ''; Status = 'missing'; Meaning = 'the file is not there'; SignedBy = ''; ValidUntil = ''; Timestamp = ''; Zone = 0; Thumbprint = ''; Publisher = $false }
+        $r = [ordered]@{ Light = 'Grey'; File = $f.Path.Substring($script:RootFolder.Length).TrimStart('\'); Loaded = [string]$f.Loaded; Blocked = ''; Status = 'missing'; Meaning = 'the file is not there'; SignedBy = ''; ValidUntil = ''; Timestamp = ''; Zone = 0; Thumbprint = ''; Publisher = $false }
         if (Test-Path -LiteralPath $f.Path) {
             $r.Zone = Get-ToolkitFileZone -Path $f.Path
             if ($r.Zone -ge 3) { $r.Blocked = $(if ($r.Zone -eq 3) { 'yes (Internet)' } else { 'yes (Restricted sites)' }) }
@@ -480,8 +483,8 @@ function Invoke-CertReqAccept {
 function Install-ToolkitIssuedCertificate {
     # "Install the CA certificate...": the certificate the CA returned for a request made here by this user, joined to the
     # request's key in this user's Personal store.  One that matches no request here is refused before any Windows tool
-    # runs: a search for its key would reach the smart-card provider, which asks for a card (seen on the dev PC with
-    # certutil -repairstore, 2026-10-29).  certreq -accept first; where it refuses (the CA's root is not trusted on this
+    # runs: a search for its key would reach the smart-card provider, which asks for a card (certutil -repairstore
+    # does so).  certreq -accept first; where it refuses (the CA's root is not trusted on this
     # PC yet - tested), the certificate is joined to the request's key directly (its known container, no search) and the
     # request's placeholder goes.  Returns the certificate with its key and how it went in.
     param([string]$Path)
@@ -542,8 +545,10 @@ function Get-AboutHtml {
         [pscustomobject]@{ Console = 'O/S Patching'; Does = 'Windows and .NET updates: which server needs which file, the plan, the install over WinRM, the reboot. Roles, software currency, SQL and Exchange levels.' }
         [pscustomobject]@{ Console = 'Software'; Does = 'Third-party software from a catalogue (VMware Tools first): stage, install / update with the reboot suppressed, remove old or dormant products.' }
         [pscustomobject]@{ Console = 'Health'; Does = 'Services, scheduled tasks, failed logons, processor, memory, disks, certificates, time, dormant software, Group Policy (what applies, errors, refresh, domain trust); SOE standards per group; a summary with processor, memory and disk dials and what needs attention.' }
-        [pscustomobject]@{ Console = 'Security'; Does = 'An ISM / Essential Eight audit with a security profile, tailoring (risk decisions) and traffic lights; a compliance dashboard by group with an executive summary report; GPO recommendations with the value now and an impact check per server (impact found / check first / no impact).' }
-        [pscustomobject]@{ Console = 'Commands'; Does = 'One PowerShell command on the ticked servers, with a cheat sheet of one-line commands. Read-only commands run at once; one that may change a server asks for a change record and a confirmation, and is recorded.' }
+        [pscustomobject]@{ Console = 'Security'; Does = 'An ISM audit with a security profile, tailoring (risk decisions) and traffic lights; the ASD Essentials view (a domain per server, the evidence for each action, the audit''s and the assessor''s ratings) or the Essential Eight view; a compliance dashboard by group with an executive summary report; GPO recommendations with the value now and an impact check per server (impact found / check first / no impact).' }
+        [pscustomobject]@{ Console = 'Networks'; Does = 'How the servers hang together, read-only: subnets and routes, what listens on each server and for whom, which servers talk to which and what goes outside the fleet, what Windows Firewall lets in, the applications the servers form (named, or candidates to confirm), the hosts that are in no server list yet, and a Network map of it all.' }
+        [pscustomobject]@{ Console = 'Shared Links'; Does = 'The team''s links to the web consoles of the environment, each with its support details and its licences and contracts by end date; portals on the servers and on hosts in no list can be found and added. Remote Desktop to a server with one click, as the account the toolkit has for it. No password and no licence key is kept.' }
+        [pscustomobject]@{ Console = 'Commands'; Does = 'One PowerShell command on the ticked servers, with a cheat sheet of one-line commands. Read-only commands run at once; one that may change a server asks for a change record and a confirmation, and is recorded. Task Scheduler puts a script of the toolkit on the servers ticked in its window as a scheduled task; the one that ships sends Windows events to a syslog server.' }
         [pscustomobject]@{ Console = 'Code Tour'; Does = 'How the code works, topic by topic, with pictures - for training and review.' }
         [pscustomobject]@{ Console = 'Settings'; Does = 'The pre-action confirmations, what each change records, the running log, warnings and thresholds.' }
         [pscustomobject]@{ Console = 'About'; Does = 'This page.' })
@@ -556,10 +561,10 @@ function Get-AboutHtml {
         [pscustomobject]@{ Item = 'Computer'; Value = $env:COMPUTERNAME })
     $sections = @(
         @{ Heading = 'What it is'; Lines = @(
-            ('Offline administration of Windows Servers over WinRM ({0}, port {1}): O/S patching, third-party software, health and SOE checks, and an ISM security audit - from one PowerShell 5.1 window, with no agent on the servers and no internet connection.' -f (Get-WinRMSchemeText), $script:Config.WinRMPort),
+            ('Offline administration of Windows Servers over WinRM ({0}, port {1}): O/S patching, third-party software, health and SOE checks, an ISM security audit, and network, host and application discovery - from one PowerShell 5.1 window, with no agent on the servers and no internet connection.' -f (Get-WinRMSchemeText), $script:Config.WinRMPort),
             ('Author: {0}.  Support: {1} - copy the address with the Copy support email button above.' -f $script:Config.Author, $script:Config.SupportEmail),
             ('Source code, issues and new versions: {0} - copy the link with the Copy GitHub link button above; the tool itself never connects to the internet.' -f $script:Config.SourceUrl),
-            'Every install, update, removal and reboot goes through a plan, a change record and the pre-action confirmations (Settings tab), and is recorded three times: the running log, changes\change-log.csv and on the server itself (event log and C:\PatchStaging\change-log.txt). STAGE ONLY copies files without a change record by default; a typed command that may change a server, and the Trellix Agent buttons, ask for a change record and their own Yes/No (the Settings tab decides per action).') }
+            'Every install, update, removal and reboot goes through a plan, a change record and the pre-action confirmations (Settings tab), and is recorded three times: the running log, changes\change-log.csv and on the server itself (event log and C:\WinRMToolkit\change-log.txt). STAGE ONLY copies files without a change record by default; a typed command that may change a server, and the Trellix Agent buttons, ask for a change record and their own Yes/No (the Settings tab decides per action).') }
         @{ Heading = 'The consoles'; Rows = $consoles; Columns = @('Console', 'Does') }
         @{ Heading = 'This copy'; Rows = $copy; Columns = @('Item', 'Value') })
     if (@($Signatures).Count -gt 0) {
@@ -641,8 +646,8 @@ function Invoke-AboutAction {
 }
 
 # ---------------------------------------------------------------------
-#  The buttons of the second toolbar row.  Each runs as a normal action (not while another runs), asks before it
-#  changes anything, logs what it did and reads the page again.
+#  The five actions of the page (Invoke-AboutAction).  Each runs as a normal action (not while another runs), asks
+#  before it changes anything, logs what it did and reads the page again.
 # ---------------------------------------------------------------------
 function Get-ToolkitScriptPaths { return @(Get-ToolkitScriptFiles | Where-Object { Test-Path -LiteralPath $_.Path } | ForEach-Object { $_.Path }) }
 

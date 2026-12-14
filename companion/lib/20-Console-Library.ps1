@@ -54,7 +54,8 @@ function Get-ReleaseNotesHtml {
 
 function Get-LibraryRowDetailsHtml {
     # The page behind a double-click on a product row: why the row says what it says, the vendor's release notes as a
-    # link (of the candidate and of what the library holds), the candidate, the library files of the product.
+    # link (of the candidate and of what the library holds), the candidate, what the vendor says of the build's
+    # updates (a rated product), the library files of the product.
     param($Row)
     $r = $Row.Row
     $facts = @(@('Product', $r.Product), @('For', $r.For), @('Verdict', $r.Verdict), @('Source', $r.Source), @('Checked', $(if ($r.Checked) { $r.Checked } else { 'not yet' })))
@@ -90,6 +91,13 @@ function Get-LibraryRowDetailsHtml {
             [pscustomobject]@{ Item = 'Rule'; Value = $c.Reason })
         $sections += @{ Heading = 'What the source has'; Rows = @($cand | Where-Object { $_.Value }); Columns = @('Item', 'Value') }
     }
+    if ($product -and $product.Ratings) {
+        $build = 0
+        if ([int]::TryParse(((([string]$r.Key -replace '#.*$', '') -split '\|', 2)[1]), [ref]$build)) {
+            $rated = @(Get-RatingRows -Build $build)
+            if ($rated.Count -gt 0) { $sections += @{ Heading = 'What Microsoft says of the updates'; Rows = $rated; Columns = @('KB', 'Released', 'Brings', 'Vulnerabilities fixed', 'Rated critical', 'Reported exploited', 'Read') } }
+        }
+    }
     $files = @($r.Files | ForEach-Object { [pscustomobject]@{ Light = $_.Light; File = $_.File; 'KB / version' = $(if ($_.KB) { $_.KB } else { $_.Version }); Size = $_.Size; State = $_.State; Signer = $_.Signer; Downloaded = $_.Downloaded; SHA256 = $_.Sha256; Source = $_.Source } })
     $sections += @{ Heading = 'In the library for this product'; Rows = $files; Columns = @('Light', 'File', 'KB / version', 'Size', 'State', 'Signer', 'Downloaded', 'SHA256', 'Source') }
     return (New-DetailsHtml -Title $Row.Item -Subtitle ('{0} - {1}' -f $r.Verdict, $r.Reason) -Console 'Library' -Facts $facts -Sections $sections)
@@ -110,7 +118,7 @@ function Get-LibraryFileDetailsHtml {
         [pscustomobject]@{ Item = 'SHA256'; Value = $f.Sha256 }
         [pscustomobject]@{ Item = 'SHA1'; Value = $(if ($e) { [string]$e.Sha1 } else { '' }) }
         [pscustomobject]@{ Item = 'Checked at the download'; Value = $(if ($e) { [string]$e.Checks } else { '' }) }
-        [pscustomobject]@{ Item = 'Signature'; Value = $(if ($e) { '{0}, {1}' -f $e.Signature, $e.Signer } else { '' }) }
+        [pscustomobject]@{ Item = 'Signature'; Value = $(if (-not $e) { '' } elseif ($e.Signer) { '{0}, {1}' -f $e.Signature, $e.Signer } else { [string]$e.Signature }) }
         [pscustomobject]@{ Item = 'Downloaded'; Value = $(if ($e) { '{0} by {1}' -f $e.Downloaded, $e.DownloadedBy } else { $f.Downloaded + ' (file date; placed by hand)' }) }
         [pscustomobject]@{ Item = 'Verified'; Value = $(if ($e) { [string]$e.Verified } else { '' }) }
         [pscustomobject]@{ Item = 'Download link'; Value = $f.Source }
@@ -211,6 +219,7 @@ function Get-LibraryHelpHtml {
 WHAT A CHECK DOES
 
   * Windows cumulative update: the Update Catalog is searched for "<month> Cumulative Update for <the build's catalogue name> for x64-based Systems", this month first and then earlier months (CatalogMonthsBack on the Settings tab). A month may hold more than one cumulative update: the monthly security release of Patch Tuesday and, some months, an out-of-band release after it. Each is cumulative, so the newest of the month includes the others and is the one taken; the row's reason names the ones it includes. The optional preview ("Cumulative Update Preview") is left.
+  * What Microsoft says of each Windows cumulative update is read as well (Settings tab: on unless unticked): Microsoft's Security Update Guide has a document per month, and a run of Check and download looks up the month's cumulative updates in it - how many vulnerabilities each fixes, how many of them are rated Critical, how many are reported as exploited. The answer is written to patches\update-ratings.json in the library with the day each update was released, the two months before are added the first time, and a row's details page lists it. The WinRM toolkit reads the file from its patches folder and works out from it how long an update may wait. The document of a month is about 20 MB; it is fetched again only when Microsoft has changed it.
   * A cumulative update comes every month. When Patch Tuesday is some days behind and only an older month is found, the row says Stale and a run fails: Microsoft has most likely changed how the catalogue names or classifies its updates, and this tool needs an update. The reason names Microsoft's own release list to compare with.
   * The download link is asked for as the catalogue's own Download button asks, and the link's digest, the SHA1 in the file name and the file itself must all agree.
   * Server 2025: the catalogue lists two files for the month's update - the update itself and the checkpoint cumulative update it builds on (KB5043080). Both are candidates: the checkpoint is fetched once and stays beside every later monthly update, because DISM needs it there on a server that has not had it.
@@ -219,7 +228,7 @@ WHAT A CHECK DOES
   * .NET Framework cumulative update: the same search for ".NET Framework". A month may offer several rollups per build (3.5 and 4.8 / 3.5 and 4.8.1 / 3.5, 4.7.2 and 4.8); one that covers only lines ticked on the Settings tab is a candidate, one that covers a line not in use is Held.
   * VMware Tools: the version map on the package site says which Tools each ESXi line ships. The ESXi version and the rule on the Settings tab pick the version (that exact release, the newest of its line, the newest there is, or a pinned one); the x64 installer of that release is the candidate.
   * A fixed link (Source url): the link always serves the current version, so the size and date of the link are compared with what was fetched last; a change means a new version. The version is read from inside the file after the download and becomes part of the file name.
-  * An index page (Source index): a regular expression in data\products.psd1 picks the links and their versions; the newest wins; a checksum page, when the vendor has one, gives the SHA256 the download must have. The page may be HTML, a checksum list or a JSON answer. PuTTY, OpenSSH, Wireshark (stable releases only: an even minor number) and Notepad++ are read this way. Firefox ESR: Mozilla's version list names the version and the link is built from it. WinSCP: the link sits on the file's own page with a token that lives for minutes, so that page is read again just before the download.
+  * An index page (Source index): a regular expression in data\products.psd1 picks the links and their versions; the newest wins; a checksum page, when the vendor has one, gives the SHA256 the download must have. The page may be HTML, a checksum list or a JSON answer. PuTTY, OpenSSH, Wireshark (stable releases only: an even minor number), Notepad++ and 7-Zip are read this way. Firefox ESR: Mozilla's version list names the version and the link is built from it. WinSCP: the link sits on the file's own page with a token that lives for minutes, so that page is read again just before the download. Management Studio: Microsoft's channel list names the newest release; what is fetched is Microsoft's small installer only, kept under a name with the version in it.
   * Microsoft Edge (Source edge): Microsoft's list for administrators names the newest Stable release for Windows, its MSI and its SHA256.
   * A link given by hand (Source manual; Splunk Universal Forwarder): the tool reads no vendor page. The link pasted on the Products tab is fetched and compared with the vendor's checksum file beside it. Without a link the row says By hand, and that is not a failure.
 
@@ -230,7 +239,7 @@ WHAT A DOWNLOAD CHECKS
 
   1. The size the source announced, byte for byte.
   2. The hash the source publishes: the catalogue's SHA1 (twice: in the link's digest and in the file name) and the SHA256 it gives for the files of its newer delivery service (Server 2025), a vendor's SHA256. A mismatch deletes the file and the row goes red - the file is not what the catalogue describes. What was compared is kept with the file ("size; SHA1 and SHA256 published by the source; signed by Microsoft Corporation"); a source that publishes no hash says so there.
-  3. The Authenticode signature: Valid, and the signer's organisation starts with one of the product's Signers (Microsoft Corporation, VMware or Broadcom, Google LLC ...). The WinRM toolkit checks this again before an install.
+  3. The Authenticode signature: Valid, and the signer's organisation starts with one of the product's Signers (Microsoft Corporation, VMware or Broadcom, Google LLC ...). The WinRM toolkit checks this again before an install. One product's vendor signs none of its files (7-Zip; the Products tab says "not signed - SHA256 only"): such a file passes without a signature, and only when the SHA256 the vendor publishes matched. Its row in the lower grid says "not signed".
   4. A SHA256 of its own, recorded in library-manifest.json and CHECKSUMS.txt in the library folder, so the other side can check the file by hand (Get-FileHash, certutil -hashfile) and so a later change on disk is noticed.
 
 THE LIBRARY

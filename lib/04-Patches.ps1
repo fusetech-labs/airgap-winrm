@@ -14,7 +14,7 @@
 #                  whose build is at or above it already holds the update
 #    Signature     Get-AuthenticodeSignature: must be Valid and signed by Microsoft
 #    SHA256        used to verify the copy on the server and again right before DISM
-#  Get-PatchVerdict at the bottom is THE decision "can this KB go on this
+#  Get-PatchVerdict is THE decision "can this KB go on this
 #  server?" - the grid cells and the install plan both call it.
 # =====================================================================
 
@@ -50,6 +50,29 @@ WHERE TO FIND MICROSOFT PATCHES  (do this on a machine that has internet, then c
 The tool installs Windows and .NET Framework updates (.msu / .cab files) itself. For the other products it
 reports the installed level so you can see what is missing; those installers are run by hand for now.
 
+THE COMPANION TOOLS FIND, FETCH AND CHECK THE FILES
+   This toolkit never goes online. Its companion\ folder holds two tools for the PC that does: copy the folder
+   to that PC, or fetch it there from SOURCE-URL - the picture shows how the two sides work together.
+
+   * "Airgap Download Toolkit" - companion\Start-DownloadToolkit.ps1, for a PC where PowerShell scripts may run.
+     You name the Windows builds and .NET Framework lines of the site; it finds the newest cumulative update of
+     each in the Microsoft Update Catalog, downloads it and checks it: the size, the hash the source publishes,
+     the signature. By hand or on a schedule, as an ordinary user.
+   * "Simple companion" - companion\simple\Simple-Companion.html, one page in a browser, for a PC where scripts
+     are blocked. It links every product to its source and checks each file you download by hand: its version,
+     and its SHA256 against the published one.
+
+   Carry the files across into patches\Windows and patches\DotNet and press "Reload lists + patches": the tool
+   vets every file again before it installs it. companion\README.md is the manual of both.
+
+   The Download Toolkit also writes update-ratings.json beside those two folders: what Microsoft says of each
+   Windows cumulative update (how many vulnerabilities it fixes, how many are rated critical or reported as
+   exploited). Carry it into patches\ with the files: the patch timeframe checks of the Security console read it.
+
+BY HAND
+   Without the companion tools, or for a product they do not fetch: sections A to G say where each update is
+   published and what to take.
+
 A. WINDOWS SERVER CUMULATIVE UPDATE (LCU) - the monthly patch
    1. KB number: search "Windows Server 2022 update history" or open https://support.microsoft.com/help/5005454
       (Server 2019: help/4464619, Server 2016: help/4000825, Server 2025: help/5045836). The list is newest first,
@@ -71,8 +94,8 @@ B. .NET FRAMEWORK CUMULATIVE UPDATE - separate KB, same day as the LCU
 
 C. .NET RUNTIME (.NET 6 / 8 / 9, formerly .NET Core) - not a KB
    https://dotnet.microsoft.com/download/dotnet - pick the version line the grid reports, download the Windows
-   x64 "Runtime" (or "Hosting Bundle" for IIS) installer (.exe). The tool reports installed runtimes and marks
-   end-of-life lines; install by hand: <file>.exe /install /quiet /norestart
+   x64 "Runtime" (or "Hosting Bundle" for IIS) installer (.exe). The tool reports the installed runtimes; install
+   by hand: <file>.exe /install /quiet /norestart
 
 D. SQL SERVER CUMULATIVE UPDATE (CU) and SECURITY UPDATE (GDR)
    https://learn.microsoft.com/sql/database-engine/install-windows/latest-updates-for-microsoft-sql-server
@@ -98,10 +121,13 @@ SANITY CHECKS BEFORE YOU START
    * Press "Reload lists + patches"; the new KB column appears, the patch list shows the OS the file is for,
      and "UNSIGNED" if the Microsoft signature is not valid - do not use such a file.
 '@
+# the address the toolkit is published at, said in one place (01-Config.ps1)
+$script:PatchHowTo = $script:PatchHowTo.Replace('SOURCE-URL', [string]$script:Config.SourceUrl)
 
 function Get-PatchFiles {
     # Returns one object per usable patch file:
-    #   Name, FullName, KB, SizeMB, Type, PatchType, Installable, OsLine, TargetBuild, TargetUbr, TargetOs, Signature, Signer, Hash
+    #   Name, FullName, KB, SizeMB, Type, PatchType, Installable, OsLine, OsFamily, DotNetLine, TargetBuild,
+    #   TargetUbr, TargetBuilds, TargetOs, Signature, Signer, Hash, Kind
     # PatchType comes from the sub-folder (patches\Windows, patches\DotNet, patches\SQL ...).  Files left in the
     # root of patches\ count as Windows so the version 1 layout keeps working.
     # the folders are made here, never on a spoke: the hub's share is read, not written (review 2026-11-08)
@@ -127,7 +153,7 @@ function Get-PatchFiles {
     $seenNames = @{}
     foreach ($c in ($candidates | Sort-Object { $_.PatchType }, { $_.File.Name })) {
         $file = $c.File
-        if ($file.Name -ieq 'README.txt') { continue }
+        if ($file.Name -in 'README.txt', 'update-ratings.json') { continue }   # the folder's own note, and what the Download Toolkit carried across (Get-UpdateRatings)
         # one name, one staging path on the server: a second file with the same name (another sub-folder) is skipped
         if ($seenNames.ContainsKey($file.Name.ToLower())) { Write-PatchLog ("Skipping '{0}\{1}' - a file with the same name is already listed from {2}; both would land on the same staging path" -f $c.PatchType, $file.Name, $seenNames[$file.Name.ToLower()]) 'WARN'; continue }
         $seenNames[$file.Name.ToLower()] = $c.PatchType
@@ -333,7 +359,7 @@ function Get-PatchKindFromText {
 
 function Read-PatchTargetBuild {
     # Which Windows build does this file target?  Read OFFLINE from inside the file with
-    # expand.exe (part of Windows), in well under a second.
+    # expand.exe (part of Windows), in under a second for most files.
     #   .msu : the small .xml inside names every package with its version, e.g. 20348.5614.1.3;
     #          pkgProperties.txt has Installer Version="10.0.20348.1960"; the bundled servicing
     #          stack cab is called SSU-20348.xxxx-x64.cab.  Any of the three gives the build.
@@ -532,9 +558,10 @@ function Get-OsMismatchText {
 function Get-PatchVerdict {
     # THE single "can this KB go on this server?" decision.  The grid cell (Get-PatchCellText)
     # and the install plan (New-PatchPlan) both call it, so they can never disagree.
-    # Order: not checked / unreachable / already installed / pending reboot / busy servicing /
-    #        low disk / bad signature / OS unknown / wrong OS / READY (or READY (staged) when the file is on the server);
-    #        an open install run on the server comes first of all, a .NET line the server does not run right after "by hand"
+    # Order: an open install run on the server first of all; then not checked / unreachable / already installed /
+    #        by hand / dynamic update / a .NET line the server does not run / pending reboot / busy servicing /
+    #        Solidcore / low disk / bad signature / OS unknown / wrong OS / READY (or READY (staged) when the file is
+    #        on the server)
     param($Status, $Patch, [string]$Server = '')
     $v = [pscustomobject]@{ Go = $false; Cell = ''; Reason = '' }
     # an OS patch run the tool handed to this server and has not recorded yet (06-Install): the run's own KBs say so,
@@ -720,4 +747,30 @@ function Get-KnownPatchBuild {
         if ($e -and [string]$e.KB -ieq $KB -and [int]$e.UBR -gt 0 -and [int]$e.Build -gt 0) { return [pscustomobject]@{ Build = [int]$e.Build; UBR = [int]$e.UBR } }
     }
     return $null
+}
+
+function Get-UpdateRatingsPath { return (Join-Path $script:Config.PatchFolder 'update-ratings.json') }
+
+function Get-UpdateRatings {
+    # What the Download Toolkit carried across about the Windows cumulative updates: patches\update-ratings.json.  It
+    # is written on the internet side from Microsoft's Security Update Guide and the Update Catalog, and comes over
+    # with the update files.  @{ Written (when the file was written); Updates }, each update: Build, KB, UBR (the
+    # build number it brings), Released (the day), Vulnerabilities (how many it fixes), Critical and Exploited (how
+    # many of them the vendor rates critical / reports as exploited), ExploitedIds, Rated (the day that was read),
+    # Source.  An entry without a KB, a build number or a day of release is left out; no file = no updates.
+    $doc = Read-CachedJson -Path (Get-UpdateRatingsPath) -Default { [pscustomobject]@{ Updates = @() } }
+    $hit = $script:UpdateRatingsCache
+    if ($hit -and [object]::ReferenceEquals($hit.Doc, $doc)) { return $hit.Value }
+    $updates = @()
+    foreach ($e in @($doc.Updates)) {
+        if (-not $e -or [string]$e.KB -notmatch '^(?i)KB\d+$' -or [string]$e.Released -notmatch '^\d{4}-\d{2}-\d{2}$') { continue }
+        $build = 0; $ubr = 0
+        if (-not [int]::TryParse([string]$e.Build, [ref]$build) -or -not [int]::TryParse([string]$e.UBR, [ref]$ubr) -or $build -le 0 -or $ubr -le 0) { continue }
+        $updates += [pscustomobject]@{ Build = $build; KB = ([string]$e.KB).ToUpper(); UBR = $ubr; Released = [string]$e.Released; Vulnerabilities = [int]$e.Vulnerabilities; Critical = [int]$e.Critical; Exploited = [int]$e.Exploited
+            ExploitedIds = @(@($e.ExploitedIds) | Where-Object { $_ } | ForEach-Object { [string]$_ }); Rated = [string]$e.Rated; Source = 'patches\update-ratings.json' }
+    }
+    $written = ''; if ($doc.PSObject.Properties['Written']) { $written = [string]$doc.Written }
+    $value = @{ Written = $written; Updates = $updates }
+    $script:UpdateRatingsCache = @{ Doc = $doc; Value = $value }
+    return $value
 }

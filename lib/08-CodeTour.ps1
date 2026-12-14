@@ -26,6 +26,15 @@
 #  they cannot drift.  Text only - nothing here runs on a server.
 #  Full code review of version 2.4, 2026-12-03 (CR21, see CODE-REVIEW.md):
 #  B10, B15, F10 and F11 say what that review changed.
+#  Full code review of version 2.5, 2026-12-11 (CR22, see CODE-REVIEW.md):
+#  the topics of the accounts, the reboot, the network model and Remote
+#  Desktop say what that review changed.
+#  Full code review of version 2.5, 2026-12-14 (CR36, see CODE-REVIEW.md):
+#  E13 and F12 say what that review changed.
+#  Review of the task's settings window and its guides, 2026-12-15 (CR37,
+#  see CODE-REVIEW.md): F12 says what it changed.
+#  The folder on a server under its new name, 2026-12-15 (CR38, see
+#  CODE-REVIEW.md): F8 and the topic of the migration say what it changed.
 #  ---------------------------------------------------------------------
 #  HUMAN REVIEW  (fill in by hand and keep it in the file)
 #  Reviewer   : ________cf______________________   Date : __30-10-2026____________
@@ -39,7 +48,7 @@ $script:CodeTour = @(
     # =================================================================  PART A - START HERE
     [pscustomobject]@{ Title = 'A1. Start here - the toolkit in one page'; Source = ''; Explain = @'
 WHAT THIS TOOL IS
-  Five consoles (tabs) over ONE engine, all over WinRM on TCP 5985 (or 5986 over HTTPS), all offline:
+  Seven consoles (tabs) over ONE engine, all over WinRM on TCP 5985 (or 5986 over HTTPS), all offline:
     PATCHING  checks and installs Windows / .NET updates, reboots, shows roles and software
               currency, detects SQL / Exchange patch levels.
     SOFTWARE  stages, installs and updates third-party software from a catalogue (VMware
@@ -55,15 +64,32 @@ WHAT THIS TOOL IS
               refresh, the domain trust) - plus SOE standards you compose yourself.
     SECURITY  read-only: an ISM audit (audit policy, local security policy, hardening, application
               control, AV / EDR, firewall, LAPS, logging, patch timeframes) with a security
-              profile (classification, Essential Eight target), tailoring (recorded risk
-              decisions) and Red / Amber / Green / Grey lights; GPO recommendations - what Group
+              profile (classification, framework), tailoring (recorded risk decisions) and
+              Red / Amber / Green / Grey lights; ASD Essentials - a server's domains, the
+              evidence for each action, the audit's rating and the assessor's - or the
+              Essential Eight view; GPO recommendations - what Group
               Policy is missing, which GPO to put it in, and whether its impact would be felt.
+    NETWORKS  read-only: how the servers hang together - subnets and routes, what listens on each
+              server and for whom, which servers talk to which and what goes outside the fleet,
+              what Windows Firewall lets in on each server, the folders each server shares, and
+              the applications the servers form (web, application, database): the ones named,
+              and candidates to confirm.  The hosts that are in no server list yet - from the
+              directory and the readings - have a page each and can be added to a group.  The
+              Network map draws it all - everything, a subnet, a server or an application.  A
+              Migration view with the facts a cloud migration assessment asks for is there only
+              when the Settings tab switches it on.
+    SHARED LINKS  the team's links to the web consoles of the environment, each with its support
+              details and its licences - one table of them all, by end date; the portals the servers host
+              can be found and added.  No password and no licence key is kept, and the console
+              makes no connection to a server.
     COMMANDS  one PowerShell command on the ticked servers, every answer underneath, with a
               cheat sheet of one-line commands for an investigation.  Get-CommandRisk reads the
               command first: a read-only one runs at once; one that may change a server asks for
               a change record and a confirmation, and is recorded like every other change.
-  The first four have a Report button: HTML (summary on top, data below) + CSV (data only);
-  the Commands tab saves its output as text.
+              Task Scheduler... puts a script of the tasks\ folder on the servers ticked in its
+              window as a scheduled task; the one that ships sends Windows events to a syslog server.
+  All but the Commands tab have a Report button: HTML (summary on top, data below) + CSV (data
+  only); the Commands tab saves its output as text.
   Three more tabs: the CODE TOUR (this text), SETTINGS (which confirmations pop up before a
   change, what a change record holds and which actions need one, the running log, thresholds)
   and ABOUT (version, GitHub link, this copy, the code signature of every script, and the data of a
@@ -105,10 +131,30 @@ THE FILES (root folder)
   lib\71-About-Migration.ps1    its "Migrate from a previous version...": the folder of the version before compared
                                 with this one, the ticked items copied, all of it read again here (topic F11)
   lib\80-Console-Commands.ps1   the Commands tab (one command, Get-CommandRisk, the cheat sheet)
+  lib\81-Commands-Tasks.ps1     its "Task Scheduler...": a script of tasks\ on the servers ticked in its
+                                window, as a scheduled task that runs as SYSTEM (topic F12)
+  lib\90-Console-Networks.ps1  the Networks tab: its views, the application windows, the report (topic N1)
+  lib\91-Networks-Reading.ps1    its Network collector - adapters, routes, listening ports, connections, the
+                                  firewall rules for those ports - and the model the views read (topics N1 to N3)
+  lib\92-Networks-Applications.ps1  the applications the administrators name, the candidates, what links
+                                  them, tiers, the migration facts; the files a team shares (topic N4)
+  lib\93-Networks-Map.ps1        the Network map: what a map holds, where each box stands, the picture, the
+                                  window that leads from one map to the next (topic N5)
+  lib\94-Networks-Hosts.ps1      the hosts that are in no server list: the directory, the readings, DNS,
+                                  who is online, the page of one host, and how ticked hosts get into a group
+                                  file (topic N6)
+  lib\95-Console-SharedLinks.ps1    the Shared Links tab: links, support details, licences, the portals the servers
+                                host (topics P1 and P2)
+  lib\96-SharedLinks-RemoteDesktop.ps1   its Remote Desktop view: every server, a click starts a session as
+                                the account the toolkit has for it (topic P3)
   data\*.psd1                catalogues (known apps, product patches, benign services, agents,
                              SOE configuration points, software packages, expected security
                              settings, the ISM catalogue, GPO guidance, the Commands cheat
-                             sheet) - see data\README.txt
+                             sheet, the names and roles of ports and programs, the portals known
+                             by their program, the categories of Windows events the syslog task
+                             sends) - see data\README.txt
+  tasks\*.ps1                the scripts Task Scheduler puts on servers as scheduled tasks; they
+                             run there; the toolkit itself never runs one (topic F12)
   Sign-Toolkit.ps1           signs every .ps1 with your code-signing certificate (topic F6)
   README.md                  what the toolkit is, how to install it and move to a new version, the internet side
   MANUAL.md / README.txt     the manual; how to start and sign it
@@ -163,11 +209,12 @@ runs inside that same process, as you.  The yellow box lists the only WinRM sett
 a server that ever matter to this tool.
 '@ }
 
-    [pscustomobject]@{ Title = 'A4. PICTURE: five consoles, one engine'; Source = ''; Image = 'images\7-consoles-and-engine.png'; Explain = @'
-The map of version 2.  The five boxes at the top are the tabs; each lists the collectors
+    [pscustomobject]@{ Title = 'A4. PICTURE: seven consoles, one engine'; Source = ''; Image = 'images\7-consoles-and-engine.png'; Explain = @'
+The map of version 2.  The seven boxes at the top are the tabs; each lists the collectors
 it runs and what it shows.  The yellow box is the engine they share: Invoke-Collector (the
 fan-out), the Remote*Script blocks (what runs on the servers), the check model, the data
-files, the change records, the report writer, the GUI shell and this tour.  Only the
+files, the change records, the report writer, the GUI shell and this tour.  The Shared Links tab
+is the one that calls no server: it reads what the Networks tab's check has saved.  Only the
 O/S Patching and Software paths (STAGE ONLY, installs, removals, reboots, the Trellix Agent
 services), and a Commands-tab command that may change a server, write to a server - each
 recorded as the Settings tab says per action; everything else reads (a status check also
@@ -192,7 +239,9 @@ status check.  "Reload lists + patches" re-reads the group files and patches\ on
                          a check with a limit of its own (Impact 900 s, Analysis 300 s, a command at
                          CommandTimeoutSec) gives each server that long instead
   MaxParallel         -> servers checked at the same time (ThrottleLimit)
-  RemoteStaging       -> folder created on the target where the .msu is copied (ACL locked down)
+  RemoteStaging       -> the toolkit's folder on a server: staged files and its records (ACL
+                         locked down); RemoteStagingBefore -> that folder as versions before 2.5
+                         named it (Remove-OldToolkitFolder, topic F8)
   MinFreeGB           -> below this the install is refused (DISM needs room)
   RequireValidSignature  -> the .msu must be Authenticode-signed by Microsoft (checked twice)
   AllowUnknownTargetBuild -> off: a file whose build cannot be read is blocked
@@ -201,6 +250,8 @@ status check.  "Reload lists + patches" re-reads the group files and patches\ on
   ProgressEverySec / ProgressDetailEveryMin / InstallTimeoutMin -> the install wait loop
   RebootCheckAfterSec / RebootCheckEverySec / RebootWatchMin -> the watch after a reboot
                          (20 s, 10 s, 30 min; RebootWatchMin 0 = off)
+  RebootGraceSec      -> someone is logged on and the operator chose to message them: the
+                         restart begins this long after the message (60 s)
   SessionMessages     -> the open windows can write each other a line (topic F10); off: this
                          window neither sends nor gets one
   PatchTypes          -> the patches\ sub-folders and whether the tool installs them
@@ -222,7 +273,8 @@ status check.  "Reload lists + patches" re-reads the group files and patches\ on
                          MinLogicalProcessors / MinMemoryGB / MinCpuScore (H-HW-01, hardware fit)
   Scripts scan        -> ScriptSearchFolders (empty = every fixed drive), ScriptSearchSkip (folders never
                          entered), ScriptSearchSeconds (the budget per server) - D11
-Shared state: $script:Credential (memory only, cleared when the GUI closes),
+Shared state: the accounts - $script:Accounts (each administrator's list: the names saved in
+settings\accounts\, the passwords in memory only, forgotten when the GUI closes),
 $script:Results[<collector>][<server>] (every collector result; $script:ServerStatus IS
 $Results['Status']), $script:Groups, $script:Patches, $script:Checks (every check
 definition), $script:Gui (the WinForms controls), $script:Operator (who is running the tool).
@@ -261,9 +313,13 @@ A server line may carry settings after the name, separated by semicolons (Read-G
    srv-web01.corp.local; soe: Web tier; class: internet-facing   # comment
    soe:    the SOE standard the Health console compares THIS server with
    class:  internet-facing = the Security console applies the internet-facing rules
-           (ML2 application control, two-week patch timeframe)
+           (application control on internet-facing servers, the shorter patch timeframes)
+   essentials:  the ASD Essentials domains of THIS server, in place of where the audit puts
+           it ("identity, privileged", or "none"; topic E12)
 Two comment lines are the group-wide fallbacks for lines without their own:
    # class: internet-facing     # soe: Web servers
+A third, "# essentials: critical", is ADDED to where the audit puts each server of the file
+(Set-GroupDirective writes it; topic E12).
 "Assign SOE standard..." on the Health console writes the soe entry (Set-ServerAttribute).
 Names are de-duplicated case-insensitively (Get-UniqueNames), an IP address gets a
 warning (no Kerberos), and the same first label written two ways (SRV01 and
@@ -315,7 +371,7 @@ on the server afterwards.
 This tool is OFFLINE: nothing is ever downloaded; you put the files there.
 '@ }
 
-    [pscustomobject]@{ Title = 'B2. Finding this month''s patch (catalog how-to)'; Source = ''; Explain = $script:PatchHowTo }
+    [pscustomobject]@{ Title = 'B2. Finding this month''s patch (the companion tools, or by hand)'; Source = ''; Image = 'images\12-across-the-air-gap.png'; Explain = $script:PatchHowTo }
 
     [pscustomobject]@{ Title = 'B3. RemoteStatusScript - what runs ON the server'; Source = 'RemoteStatusScript'; Explain = @'
 This script block is shipped to each server by Invoke-Command and executed there.
@@ -329,6 +385,10 @@ result files and the marker stay as the record (F3-03).
   Get-HotFix                  -> installed KB list (primary "is it installed?" source).  Only CBS
                                  packages still on disk: superseded cumulative updates drop off,
                                  so expect a SHORT list (current LCU, SSU, .NET, a few more).
+                                 The date of each is read from the text Windows keeps, not
+                                 through the InstalledOn property: that property throws on an
+                                 EMPTY date, which Windows gives some updates, and one such
+                                 entry failed the whole check.  No date = "unknown date".
   Microsoft.Update.Session    -> Windows Update Agent history = Settings > Update history.
      QueryHistory               Every install attempt ever, newest first (80 shown).  Read from
                                  the local database over COM, nothing goes online.  A KB whose
@@ -388,9 +448,15 @@ finished), then harvest each child:
   * output received  -> reachable: the object is stored as $Results[<Name>][<server>] with
                         Reachable = $true, Error = '', Checked = now
   * no output        -> unreachable: Reachable = $false and the full error text (one line)
-If a server answered "Access is denied" and no credential is stored yet, the tool asks ONCE
-with Get-Credential (foreground) and retries just those servers.  A -Summary block turns the
-raw result into the one [OK] log line per server ("build 20348.5622, 41 GB free ...").
+If a server answered "Access is denied" to the current login, the tool asks ONCE in the
+account window (foreground), assigns the account to those servers and no other, and retries
+just them.  Before a call, Confirm-ServerAccount looks at the account its servers take: a
+password not entered in this window yet is asked for, an account refused in this window is
+not sent, and an account not yet tried logs on to one server first (topic B6).  A server of a domain
+outside the forest that Kerberos had no ticket for ("Cannot find the computer"):
+Request-DomainAccounts asks ONCE for an account of that domain and retries those servers
+(topic B6).  A -Summary block turns the raw result into the one [OK] log line per server
+("build 20348.5622, 41 GB free ...").
 Get-ServerStatus is a thin wrapper around this for the Status collector - kept by name
 because the O/S Patching console and the log lines everybody reads are built on it.
 Get-CollectorResult -Name X -Server Y returns the last result or $null; the checks never
@@ -411,6 +477,9 @@ FAULT FINDING: the CMD line in the log shows exactly what was sent.  Typical err
   "Kerberos ... "                        -> use the FQDN in the group file.  Do NOT "fix"
                                             it with TrustedHosts=*; that turns off the
                                             check that you are talking to the right server.
+  A server of ANOTHER forest gives "Kerberos ... Cannot find the computer" however well its
+  name resolves: this login gets no ticket there.  It takes an account of its own domain -
+  the tool asks for one (topic B6) - and still no TrustedHosts.
 '@ }
 
     [pscustomobject]@{ Title = 'B5. PICTURE: a status check, step by step'; Source = ''; Image = 'images\4-status-check.png'; Explain = @'
@@ -424,14 +493,56 @@ and "no answer" (grey row, Test-WSMan button).
 '@ }
 
     [pscustomobject]@{ Title = 'B6. Credentials - foreground only'; Source = 'Get-PatcherCredential'; Explain = @'
-The tool never stores passwords on disk.  Get-Credential shows the standard Windows
-dialog in the foreground, in the logged-on user's context.  The dialog belongs to the
-console window, so it can appear BEHIND the GUI - the status bar says so, and the GUI is
-brought back to the front afterwards.  If you cancel, the tool keeps using your current
-Windows login (Kerberos single sign-on).  The credential is cleared from memory when the
-GUI closes, so nothing is left behind in the console that started it.
+The tool never stores passwords on disk.  An account is asked for in a window of the
+toolkit - "Account and password" (Show-AccountPrompt, 20-Console-Patching.ps1) - that stands
+in front of the window that asked, which waits for it (Get-ToolkitFrontWindow).  The
+credential dialog of Windows (Get-Credential) is no window of the toolkit and can open
+behind the GUI: it asks only where no window of the toolkit is on screen.
+THE PASSWORD BOX  What is typed is not read as text: Windows copies it into memory of its
+own, the SecureString is made from that memory and the memory is wiped
+(Read-AccountPromptPassword); the box is emptied before the window goes, also when it is
+closed without OK.  The call of Windows for this (SendMessageW) is a type made in memory -
+no compiler runs, no file is written.
+If you cancel, nothing is kept and the servers the account was for are not asked.  Every
+password is cleared from memory when the GUI closes, so nothing is left behind in the
+console that started it.
 Get-ConnectionArgs builds the same -Port / -SessionOption / -Credential set for every
 call so all WinRM traffic is uniform - the Health and Security collectors included.
+THE LIST OF ACCOUNTS  Each administrator keeps a list of their own (the Accounts window):
+every account by name, assigned to group files, domains, servers by name or every other
+server - each of these belongs to one account (Set-AccountTargets).  In the Assign window a
+server is typed into the Server box - a part of its name is enough while one server of the
+group files has it (Resolve-AccountAssignServer) - or ticked on the O/S Patching tab first; OK
+adds a name still in the box (Add-AccountAssignServer).  The names are saved in
+settings\accounts\<domain>-<user>.json, never a password (Save-AccountsList), and read again
+when another window of the same administrator changed the file (Sync-SavedAccounts).
+Get-ServerAccount decides per server, the most particular first: the account assigned to it,
+to its domain, to its group file, to every other server, else none - the current login.  A
+password is asked for once per window, at the first check that needs it (Confirm-ServerAccount).
+Get-ConnectionArgs -ComputerName asks Get-ServerAccount, and refuses - throws - for a server
+whose password was not entered or whose account was refused: nothing falls back to another
+account.  One call carries one account, so Invoke-Collector asks the servers of each account
+in turn (Split-ServersByCredential).
+THE FIRST LOGON  An account the operator entered logs on to one server first
+(Test-ServerAccount: a call that reads only the server's name), before its other servers are
+asked.  Refused there (Test-AccountRefused), it is used no more in this window
+(Register-AccountOutcome, $script:AccountTried): a mistyped password costs one failed logon,
+not one per server per check, and cannot lock the account out.  The Accounts window tries it
+at once when a password is entered or the account is given servers (Invoke-AccountFirstLogon).
+Confirm-ServerAccount tries one server at a time, in the order of Get-AccountLogonOrder - a
+server that answered its last check first, one that refused the account in this window last -
+and sends no logon to a server whose WinRM port takes no connection (Test-ServerPortsOpen).
+No verdict from any of them: none is asked in that check, and each says what it answered.
+AN ACCOUNT PER DOMAIN  A server of a forest this login has no trust with takes an account of
+its own domain.  Request-DomainAccounts asks for one in the foreground - once per domain,
+when a server of it got no Kerberos ticket - and Get-PatcherCredential -Domain assigns the
+account entered to that domain: used for the servers whose name ends in it and no other.
+Kerberos then asks a domain controller of that domain itself: no TrustedHosts.  The Accounts
+window shows the list and a summary per group file - never every server (Get-AccountRows,
+Get-AccountGroupRows); Forget passwords, or closing the window, forgets every password.
+ONE PLACE A PASSWORD LEAVES THIS MEMORY  The Remote Desktop view of the Shared Links tab hands
+the logon of one server to the credential store of the Windows session - for one start of the
+Remote Desktop program, for this session only, never to disk - and takes it back (topic P3).
 '@ }
 
     [pscustomobject]@{ Title = 'B7. Test-ServerWinRM - the no-auth check'; Source = 'Test-ServerWinRM'; Explain = @'
@@ -507,7 +618,7 @@ draws every one of these cells the way the grid colours them, with the next step
      start) the two ePO agent services are now set to Disabled and stopped on each server
      (Invoke-TrellixAgentChange, under the install's change record; a server where that
      fails is dropped - B18).  Then, one server at a time: New-PSSession,
-     RemoteStagingScript (C:\PatchStaging must be a real folder owned by admins; ACL
+     RemoteStagingScript (C:\WinRMToolkit must be a real folder owned by admins; ACL
      locked to SYSTEM + Administrators), Copy-FileToSession ...
   7. ... and the moment that server's copy is verified, RemoteInstallLaunchScript writes
      install-<stamp>.ps1 (New-InstallTaskScript: this run's files, hashes, operator and
@@ -604,7 +715,7 @@ GUARDS, in order, before anything is touched (each one throws = that KB is "fail
   3. SHA256 of the staged file == the hash we copied       -> nobody swapped the file
   4. Get-AuthenticodeSignature Valid and signed by Microsoft (RequireValidSignature)
 THEN
-  expand.exe -F:* file.msu C:\PatchStaging\extract-KBxxxx-abcdef\   (unpack the container;
+  expand.exe -F:* file.msu C:\WinRMToolkit\extract-KBxxxx-abcdef\   (unpack the container;
      the 6-char suffix comes from the file name so two files with one KB never collide)
   dism.exe /Online /Add-Package /PackagePath:<the .cab> /NoRestart /Quiet /LogPath:...
 WSUSSCAN.cab is skipped (metadata only).  If a separate SSU cab exists it goes first.
@@ -623,7 +734,7 @@ EXIT CODES (also in the log, one line per package):
   anything else -> the last Error lines of the DISM log are copied into our log
 If the SSU went in and the LCU then failed, the message starts with "PARTIAL" and lists
 the packages that did install.
-WHAT "STILL GOING" LOOKS LIKE  The DISM log (C:\PatchStaging\dism-KBxxxx-*.log) shows the
+WHAT "STILL GOING" LOOKS LIKE  The DISM log (C:\WinRMToolkit\dism-KBxxxx-*.log) shows the
 SSU install, then the LCU start, then "CBS session options=0x100!" - and then NOTHING for
 the whole install, which is 10-30 minutes.  That silence is normal: CBS is doing the work
 and writes its progress to C:\Windows\Logs\CBS\CBS.log as "Percent progress: NN".  The
@@ -631,14 +742,14 @@ tool reads that line every 45 s and logs it, together with whether dism.exe and 
 are still busy.  To check by hand on the server:
    Get-Process dism, TiWorker
    Get-Content C:\Windows\Logs\CBS\CBS.log -Tail 3000 | Select-String 'Percent progress' | Select-Object -Last 1
-AFTERWARDS the server writes C:\PatchStaging\result-KBxxxx-*.txt and Application event
+AFTERWARDS the server writes C:\WinRMToolkit\result-KBxxxx-*.txt and Application event
 900 (source OfflinePatcher) with the operator, KB and result - so the outcome survives a
 lost connection.  On success the staged file and extract folder are deleted
 (CleanupStaging); on failure they are kept, together with the DISM log, for you.
 '@ }
 
     [pscustomobject]@{ Title = 'B14. PICTURE: what lands on the target server'; Source = ''; Image = 'images\6-endpoint-layout.png'; Explain = @'
-Everything you will find on an endpoint during and after a patch: C:\PatchStaging\ and
+Everything you will find on an endpoint during and after a patch: C:\WinRMToolkit\ and
 what is inside the extracted MSU, the DISM log, the result file and the CBS log, the
 registry keys the reboot flags and the build come from, the process chain while DISM
 runs, the Application event the tool writes, and the two WinRM settings on the server
@@ -663,13 +774,22 @@ Never automatic, and no longer "reboot whatever is ticked":
   4. The change record (S9) for the reboot - Cancel = no reboot.  One reboot finishes the OS
      patches and any software update that returned 3010 (the Software console's reboot
      button is this same function).
+     Then who is logged on (Request-RebootNotice): Get-LoggedOnUsers runs quser on the
+     servers about to restart (RemoteLoggedOnScript, read-only; the answer is never saved).
+     Nobody anywhere = on with the reboot.  Otherwise New-RebootSessionsDialog lists the
+     console and Remote Desktop sessions with three buttons: "Message, reboot in 60 s" (the
+     message, offered by Get-RebootNoticeText with the change in it, goes to every session
+     on those servers - msg.exe - and their restart begins RebootGraceSec later), "Reboot
+     now" (as always, no message) and "Abort" (no reboot; the change log says so).  A server
+     that could not be asked counts as one with someone on it.
   5. On each server RemoteRebootScript refuses while servicing is really happening: dism,
      wusa or expand running, TiWorker actively using CPU, the Windows Update agent installing,
      or a toolkit task running in \WinRMToolkit\ (a
      reboot in the middle of CBS servicing is how a server ends up half patched), then
      schedules the restart with shutdown.exe /r /t 10 so the call returns before the
      connection drops - which is why the old Restart-Computer call sometimes logged
-     "failed" for a server that was in fact rebooting.
+     "failed" for a server that was in fact rebooting.  The message to the people logged on
+     (msg.exe) is sent after shutdown.exe has taken the restart, never before.
   6. The toolkit PC itself (Test-ThisComputer, lib\03-Groups.ps1: localhost, 127.0.0.1, its
      name, its FQDN) is a managed server like any other, but nothing goes over WinRM to it:
      Invoke-Collector runs the collector here as a local background job (Start-Job),
@@ -705,7 +825,8 @@ Never automatic, and no longer "reboot whatever is ticked":
        - Invoke-RebootWatchCheck then runs the status check without a credential prompt and,
          for the servers whose boot time moved (Test-RebootSeen), the console's own check:
          the inventory for O/S Patching, Update-SoftwareFacts for Software - through
-         Invoke-GuiAction, and only while no other action runs;
+         Invoke-GuiAction, and only while no other action runs and no loading box is up
+         (a pass of the timer also runs between two items of such a box);
        - Complete-RebootWatch writes the server's line (updates installed / NOT on the
          server, reboot pending or not) and ends its watch - also when a Check button or
          another window's result showed the later boot first.
@@ -716,7 +837,7 @@ Never automatic, and no longer "reboot whatever is ticked":
      watch with a WARN line that says which of the three it was.  The grids say "restarting"
      in the WinRM cell meanwhile (Test-RebootWatched).
      Nothing in the watch restarts anything.
-The shutdown comment, Application event 920 and C:\PatchStaging\change-log.txt carry the reference.  Every REBOOT line in the log names the operator.  The stored status for that server is
+The shutdown comment, Application event 920 and C:\WinRMToolkit\change-log.txt carry the reference.  Every REBOOT line in the log names the operator.  The stored status for that server is
 thrown away because it is now stale.
 '@ }
 
@@ -731,9 +852,8 @@ the Software, Health and Security consoles) reads, read-only:
   Features     Get-WindowsFeature: installed roles and features (AD-Domain-Services tells the
                checks "this is a domain controller")
   .NET         the Release value under NDP\v4\Full -> 4.8 / 4.8.1, plus .NET runtimes found
-  SqlInstances registry: instance name, version, patch level, edition - compared with
-               data\product-patches.psd1 Sql table (CU / GDR currency, report only)
-  Exchange     ExSetup.exe version -> the Exchange build table (report only)
+  SqlInstances registry: instance name, version, patch level, edition (report only)
+  Exchange     ExSetup.exe version (report only)
   Services     Name|Display|StartMode|State|Account|Path   (also used by SOE and security)
   Processes    running image names   (dormant-software evidence, agent detection)
   Tasks        Path|Name|State|Result|LastRun|Action
@@ -896,7 +1016,7 @@ not stop it: step 6 reconnects and reads the result, from the result file if the
 lost.  Step 8 is the O/S Patching console's reboot, shared by both consoles.
 '@ }
 
-    [pscustomobject]@{ Title = 'S3. Finding software - VMware Tools first'; Source = ''; Explain = 'set by 50-Console-Software.ps1 ($SoftwareHowTo)' }
+    [pscustomobject]@{ Title = 'S3. Finding software - the companion tools, VMware Tools first'; Source = ''; Image = 'images\12-across-the-air-gap.png'; Explain = 'set by 50-Console-Software.ps1 ($SoftwareHowTo)' }
 
     [pscustomobject]@{ Title = 'S4. Get-SoftwarePackageFiles - vetting the installers'; Source = 'Get-SoftwarePackageFiles'; Explain = @'
 The scan reads every folder under software\ - any name, spaces and sub-folders included.  A
@@ -909,7 +1029,8 @@ not read in full at every start, and the log names only new or blocked files:
               12.5.4 - the build number is matched, not captured) or from inside the file
               (an MSI's ProductVersion through the Windows Installer COM object)
   Signature   Get-AuthenticodeSignature: Valid, and the signer's O= one of Signers
-              (VMware or Broadcom for VMware Tools); AllowUnsigned only for an internal MSI
+              (VMware or Broadcom for VMware Tools); AllowUnsigned only for an MSI that
+              carries no signature: an internal one, or 7-Zip, whose author signs nothing
   SHA256      checked again on the server before the installer runs
   Refuses     an .msi only (Get-MsiRefusals): the Uninstall keys its own launch conditions name
               as a copy it will not install over - Wireshark's .msi names the key its .exe
@@ -920,7 +1041,7 @@ or foreign signature, a mode list without Install or Update, or - for an .exe - 
 that do not suppress the reboot (REBOOT=R, REBOOT=ReallySuppress or /norestart), or a setup
 program that has no switch to hold a restart back (NSIS: refused whatever is typed).  A blocked
 file stays in the list with its reason and every cell for it reads "Blocked: file".
-On a server each package stages into its own folder, C:\PatchStaging\software\<Id>\ (spaces as _),
+On a server each package stages into its own folder, C:\WinRMToolkit\software\<Id>\ (spaces as _),
 so two installers that are both called setup.exe never share a path.
 '@ }
 
@@ -941,7 +1062,7 @@ details page and the report.  For one server and one installer file, in this ord
   refuses to run over (Refuses)    -> Remove x first  (no Go; that copy goes first: UNINSTALL
                                       where Get-UninstallVerdict allows it, else by hand)
   a toolkit task running there     -> Task running    (no Go)
-  "(staged)" is added when the same file (name and size) is already in C:\PatchStaging\software.
+  "(staged)" is added when the same file (name and size) is already in C:\WinRMToolkit\software.
 The installed version comes from the Inventory collector's Uninstall keys (Match against the
 DisplayName); the hardware from the SoftwareState collector (Win32_ComputerSystem).
 '@ }
@@ -967,7 +1088,7 @@ PER ITEM
   uninstaller's no-restart switches added ($noRestart: msiexec, Inno Setup, WiX bundles).
   An uninstaller $noRestart does not know is refused here as well, whatever the plan said.
   The command line is built HERE from the catalogue's fields - {log} becomes
-  C:\PatchStaging\software\sw-<run>-<n>.log - registered as a task (not started), a task-*.txt
+  C:\WinRMToolkit\software\sw-<run>-<n>.log - registered as a task (not started), a task-*.txt
   file beside it, and a START line in the server's change record.  Then the first task starts.
 '@ }
 
@@ -979,7 +1100,7 @@ Asked every SoftwarePollSec (15 s) by Invoke-SoftwareRun.  For each task of the 
             and 1641 are success; 1603, 1618, 1619, 1638, 1639 ... are explained; a failure
             brings the log lines with "error", "failed" or "Return value 3"
 A finished task is written down ON THE SERVER - result-<task>.txt, Application event 910 and a
-line in C:\PatchStaging\change-log.txt, all with the change reference - then the task is
+line in C:\WinRMToolkit\change-log.txt, all with the change reference - then the task is
 removed and, unless another item still needs it, the installer is deleted (CleanupStaging).
 Only then the next queued task starts: Windows Installer runs one install at a time.
 If the answer of a poll is lost, the next poll reads the result file back.  When the run
@@ -1042,8 +1163,9 @@ WHERE IT IS KEPT
                            starting with = + - @ gets an apostrophe so Excel cannot run it
   each server              Application log, source OfflinePatcher: event 900 (OS patch), 910
                            (software), 920 (reboot, also the shutdown comment), 930 (command),
-                           940 (the Trellix Agent services stopped or started);
-                           and the line in C:\PatchStaging\change-log.txt (admin-only folder)
+                           940 (the Trellix Agent services stopped or started), 950 (a scheduled
+                           task deployed, started, stopped or removed);
+                           and the line in C:\WinRMToolkit\change-log.txt (admin-only folder)
 WHERE IT IS SHOWN
   every server's details page (Patching, Software, Health): its rows, newest first; the Change
   log button: every row, filterable, savable; the Software report: the rows of its servers.
@@ -1119,6 +1241,19 @@ WHAT THE CONSOLE SHOWS
   installer list the installers of the packages shown; a tick on a package no longer shown
                  is dropped (Get-CheckedSoftwareFiles reads only shown packages), so INSTALL
                  never acts on a tick the operator cannot see
+  Tick to update a switch in the frame of the installer list (New-GuiSwitch: a tick box painted
+                 as a switch), to be switched once an installer is ticked.  On:
+                 Set-SoftwareUpdateTicks ticks exactly the servers a ticked installer would
+                 UPDATE (Get-SoftwareUpdateServers reads the same verdicts as the grid) and
+                 unticks the rest - Tick all would also put the package where it never was -
+                 and switches "Updates only" on.  Update-SoftwareTickSwitch keeps it true after
+                 every redraw of the grid and every tick by hand: another installer ticked, and
+                 the servers are ticked afresh; ticked rows that are no longer those servers,
+                 and it goes off and leaves the ticks alone.  Switched off by the operator, it
+                 unticks them (Invoke-SoftwareTickSwitch)
+  Updates only   the switch beside it, off at every start.  On, New-SoftwarePlan turns every
+                 new install into a skip (Install-SoftwareOnServers -UpdatesOnly, read once by
+                 the button), in the plan and in the re-check alike
   library window Show-SoftwareLibrary: every package with its counts over the servers shown
                  (Get-SoftwareLibraryRows) - update, install, current, not checked, newest
                  deployed - yellow where the library is newer than what is deployed; most to do
@@ -1170,7 +1305,7 @@ Try it:  Invoke-Checks -Console Health -Server SRV01 | Format-Table Id, Light, E
 Six boxes, one check: the definition (code or a line in data\security-settings.psd1), the
 collectors the Check / Audit button runs, the context object $c, the test and its verdict,
 the resolve step that turns a verdict into a light (Health: fixed mapping; Security: the
-profile's classification column, the maturity target and the tailoring rules), and the
+profile's classification column, the framework and the tailoring rules), and the
 places the row is shown.  The worked example follows SEC-OS-02 (SMB version 1) from the
 expected value "False" to a red row and to the grey row a recorded risk decision would give.
 '@ }
@@ -1180,20 +1315,38 @@ The tool never goes online, so everything that would normally be looked up on a 
 is shipped as a plain data file in data\ (values only, never code, editable in Notepad):
   known-apps.psd1         third-party products: match pattern, latest version, cadence, EOL
   product-patches.psd1    latest cumulative update per Windows build (KB, UBR, release date),
-                          end-of-support dates, .NET releases, SQL and Exchange build tables
+                          end-of-support dates; its .NET, SQL and Exchange tables are notes of
+                          your own, which nothing reads
+                          (what the Download Toolkit carries across in patches\update-ratings.json
+                          names more updates per build, with the vendor's rating: topic E13)
   benign-services.psd1    automatic services allowed to be stopped, task result codes that
                           mean "fine", products ignored by the dormant-software check
-  soe-agents.psd1         the agents every server should run (service, exe, product match)
+  soe-agents.psd1         the agents looked for on a server (service, exe, product match)
   soe-config-points.psd1  the configuration points an SOE pins (update server, time source ...)
   software-packages.psd1  what the Software console may deploy, update or remove, and how
   security-settings.psd1  the expected value of every setting the Security console checks
   gpo-guidance.psd1       how to close each Security gap with Group Policy, and what could break
   command-cheatsheet.psd1 the Commands console's one-line commands
+  network-roles.psd1      what a port or a program is called on the Networks console, and its
+                          role (Web, Database ...); which ports nearly every server has open
+  portal-catalogue.psd1   the categories of the Shared Links console, and the web consoles known by
+                          their program, service or web application - what "Find portals" names -
+                          and the consoles of appliances, by the name of the host or a port
   ism-catalogue.psd1      GENERATED from the ISM annex spreadsheet (never edited by hand)
+  essential-eight.psd1    GENERATED: the Essential Eight maturity levels as the last ISM release
+                          to mark them had them (the Essential Eight view)
+  asd-essentials.psd1     GENERATED from ASD's assessment evidence guide: the domains, principles
+                          and actions of ASD Essentials, with ASD's indicators of good practice
+  essentials-evidence.psd1  which check counts as evidence for which action, the statements of
+                          ASD's indicators it speaks to, the actions the audit rates, and what
+                          the toolkit itself puts in place for an action (kept by hand)
+  essentials-domains.psd1 the rules that place a server in its ASD Essentials domains (kept by hand)
 Each file carries an AsOf date.  Refresh them by hand (on a machine with internet, then copy
 the file over) and the verdicts follow.  data\README.txt describes every field.
 HOW THEY ARE READ  Import-ToolData parses a file once and keeps it until the file changes; an
-edit to a catalogue shows at the next refresh.  The one exception is security-settings.psd1:
+edit to a catalogue shows at the next refresh.  A file that reads differently from the last
+time forgets the check rows kept for the servers; one that is read for the first time does
+not - no row can have been made from it.  The one exception is security-settings.psd1:
 its entries become checks when the tool starts, so restart after editing it.
 PowerShell's own Import-PowerShellDataFile stops with "Cannot generate a Windows PowerShell
 object" once a file holds roughly 2,000 values (the ISM catalogue has 13,000), so files over
@@ -1352,7 +1505,7 @@ server to the standard on its own group-file line ("; soe: <name>", set from the
 "Assign SOE standard...", which writes the line), or to soe\default.json when the group
 names none (DefaultSoeStandard in 01-Config.ps1), and Compare-SoeStandard
 gives one row per item: Expected, Actual, Verdict, Light, Note.  Compare-VersionRule does the
-version arithmetic ("Compliant / Below / Above / Different / Unknown"); a registry or file
+version arithmetic ("Compliant / Below / Above / Unknown"); a registry or file
 rule is compared as plain text, with a * wildcard, or as re:<regex> (Test-SoeRegex: a
 search, case ignored - ^ and $ make it the whole value; as the setting name of a file rule
 the pattern finds the value in the file, the first (group) of the first match).  The SOE column, the
@@ -1453,7 +1606,6 @@ Get-HealthAttentionHtml is the double-click page: every server with the finding,
 Only the Level cell is coloured - the word says it, the colour repeats it once.
 '@ }
 
-    # =================================================================  PART E - SECURITY CONSOLE
     [pscustomobject]@{ Title = 'D11. RemoteScriptsScript - scripts and scheduled tasks on a server'; Source = 'RemoteScriptsScript'; Explain = @'
 WHAT IT ANSWERS
   "What runs on this server by itself, from where, and what does it do?" - Scripts and tasks audit
@@ -1493,6 +1645,7 @@ THE RESULT
   scans afresh at every press (a Health check reads only the tasks with a failing last result, never
   scripts); a rescan that fails keeps the earlier scan, and the summary's Scan column says so.
 '@ }
+    # =================================================================  PART E - SECURITY CONSOLE
     [pscustomobject]@{ Title = 'E1. PICTURE: the Security console pipeline'; Source = ''; Image = 'images\10-security-pipeline.png'; Explain = @'
 Top: the ISM annex spreadsheet becomes data\ism-catalogue.psd1, generated offline.  Middle: the 89 expected values, the code checks and the collectors that feed
 them.  Then the profile (what applies, what is red) and the tailoring file (recorded risk
@@ -1526,8 +1679,9 @@ whose test is this function, with the entry as $c.Check.Data.  Fields:
                             (UnsetOn = a pattern: only on a Windows whose name matches it)
    ExpectedAt @{ S = ..; TS = .. }  the value the ISM asks for at that classification (the password
                             length: 15, then 17 on SECRET and 20 on TOP SECRET)
-   ML                       the Essential Eight level the check evidences = the lowest ML among the
-                            ISM controls it cites (every id must be in the catalogue)
+   ML                       the Essential Eight level the check evidences = the lowest level among
+                            the controls it cites, as data\essential-eight.psd1 holds them (every id
+                            must be in the catalogue); shown in the Essential Eight view
 Operators:  eq ne ge le (numbers compared as numbers)   between '1-900'   in 'a;b;c'
             contains   subset (every member of the actual list is allowed: user rights)
             match (regex)   report (show the value, never fail)
@@ -1559,12 +1713,15 @@ users and groups (SEC-ACC-01..08: default accounts enabled, a password not requi
 not used for 45 days, an old administrator password, privileged groups, members that no
 longer exist - each with its ISM control), service
 accounts, event forwarding, time service, OS support and release, Internet Explorer 11,
-patch timeframes, and at SECRET and above the cryptography and wireless checks SEC-CRY-01..05
-and SEC-WLS-01), the seven "not assessable from the server" controls, and the 35 checks of a
-domain controller and its domain (SEC-ADC-01..04, SEC-AD-01..33: topic E10), SQL Server and a
-certification authority (SEC-SQL-01..07, SEC-CA-01..06: topic E11).
+the patch timeframes and their verification (SEC-PAT-01..05: topic E13), the record of Find
+hosts (SEC-AST-01), and at SECRET and above the cryptography and wireless checks SEC-CRY-01..05
+and SEC-WLS-01), the seven "not assessable from the server" controls, and the 37 checks of a
+domain controller and its domain (SEC-ADC-01..04, SEC-AD-01..33: topic E10), SQL Server, a
+certification authority and a DNS server (SEC-SQL-01..07, SEC-CA-01..06, SEC-DNS-01..02: topic E11).
 ML is the Essential Eight maturity level a control belongs to (0 = not an Essential Eight
-control); Severity High makes a failure Red regardless of the maturity target.
+control): the Essential Eight view shows it and uses it (topic E5).  Severity High makes a
+failure Red in either view.  SEC-PAT-02 cites two rescinded Essential Eight controls and no
+control of today's ISM: it belongs to the Essential Eight view alone (Get-SecurityChecks).
 '@ }
 
     [pscustomobject]@{ Title = 'E5. Resolve-SecurityRow - profile, tailoring and the lights'; Source = 'Resolve-SecurityRow'; Explain = @'
@@ -1573,10 +1730,14 @@ THE PROFILE  security\profile.json (the Security profile tab of the console)
    classification        Non-classified / OFFICIAL / OFFICIAL: Sensitive / PROTECTED / SECRET /
                          TOP SECRET -> the catalogue column (NC OS P S TS).  A control whose
                          column is $false at your classification becomes NotApplicable (Grey).
-   maturityTarget 1-3    a FAILED Essential Eight control with ML at or below the target is Red
+   framework             Essentials (ASD Essentials, the default) or EssentialEight: what the
+                         console shows beside the ISM figure (Get-SecurityFramework; topic E12)
+   maturityTarget 1-3    in the Essential Eight view: a FAILED check with ML at or below the
+                         target is Red
    internet-facing       per SERVER, not in the profile: the Security profile tab ticks write
                          "; class: internet-facing" onto the server's group-file line (SEC-AC-01,
-                         SEC-PAT-01 two weeks); a group's "# class:" line is the fallback (Get-ServerClass)
+                         the shorter patch timeframes); a group's "# class:" line is the fallback
+                         (Get-ServerClass)
 TAILORING  security\tailoring.json ("Tailoring (risk decisions)" page) - OpenSCAP-style:
    rule = check + scope (all / group:<name> / server:<name>) + action + reason + by + date + review
    disable    the row becomes RiskAccepted (Grey) with the reason and reviewer in its Note
@@ -1586,7 +1747,8 @@ TAILORING  security\tailoring.json ("Tailoring (risk decisions)" page) - OpenSCA
    "REVIEW OVERDUE" (disable) or stops applying (downgrade, threshold) until it is renewed.  A
    reason is mandatory - it is a recorded decision.
 THE LIGHT
-   Red    Fail where (ML > 0 and ML <= maturityTarget) or Severity = High
+   Red    Fail where Severity = High - in the Essential Eight view also where
+          ML > 0 and ML <= maturityTarget
    Amber  any other Fail, every Warn, a downgraded Red, an overdue acceptance
    Green  Pass
    Grey   NotApplicable, NotAssessable, RiskAccepted   (a check that threw an error is Amber, never hidden)
@@ -1599,12 +1761,13 @@ Both JSON files are read once and re-read when they change on disk ("Reload from
 '@ }
 
     [pscustomobject]@{ Title = 'E6. The ISM catalogue - Get-IsmCatalogue'; Source = 'Get-IsmCatalogue'; Explain = @'
-data\ism-catalogue.psd1 holds every ISM control: Id, Section, Topic, Rev, Updated, ML
-(Essential Eight maturity level or 0), the applicability columns NC / OS / P / S / TS, and the
-control text.  It is GENERATED from the ISM annex spreadsheet (cyber.gov.au, "System security
+data\ism-catalogue.psd1 holds every ISM control: Id, Section, Topic, Rev, Updated, the
+applicability columns NC / OS / P / S / TS, and the control text.  The ISM marks no Essential
+Eight maturity levels any more: data\essential-eight.psd1 holds them as the release of
+September 2026 had them, with the text of the controls rescinded since.  It is GENERATED from the ISM annex spreadsheet (cyber.gov.au, "System security
 plan annex template") and never edited by hand; the typographic quotes and dashes of the
 spreadsheet are turned into plain ASCII (PowerShell treats a curly apostrophe as a string
-delimiter).  Its Release ("September 2026") names the ISM release it was generated from, and
+delimiter).  Its Release ("December 2026") names the ISM release it was generated from, and
 Get-IsmRelease puts that on the Security console (Servers page header, Security profile page),
 on every server and control page and in every security report: a new ISM release means a new
 catalogue and code updates for the checks it adds or changes.
@@ -1678,8 +1841,10 @@ Run it on THIS machine:  & $RemoteImpactScript 30 500
 
     [pscustomobject]@{ Title = 'E9. The compliance dashboard and the executive summary'; Source = 'Get-ComplianceClass'; Explain = @'
 Under the Servers page's grid, behind a divider (a SplitContainer with FixedPanel = Panel2, so the
-dashboard keeps its height and the grid takes the rest): two donut charts for the servers shown and a
-table for every group (lib\46-Security-Compliance.ps1).
+dashboard keeps its height and the grid takes the rest): two charts for the servers shown and a
+table for every group (lib\46-Security-Compliance.ps1).  The first chart is the framework's: the
+principles of each ASD Essentials domain by rating (New-EssentialsChart, topic E12), or
+the Essential Eight donut.  The second is the ISM donut.
 HOW A CHECK COUNTS - Get-ComplianceClass (below) on each resolved row (Resolve-SecurityRow has already
 applied the profile and the tailoring):
   Pass                       Compliant - or Accepted when only a tailored threshold made it pass
@@ -1689,7 +1854,7 @@ applied the profile and the tailoring):
   Warn "not collected", Error  NotRead - left out, counted separately
   NotApplicable, NotAssessable  left out (not at this classification / not a server setting)
 Get-ComplianceFigures adds the rows up twice: ISM = every counted row; Essential Eight = the rows whose
-ML is 1 up to the maturity target.  Percent = (Compliant + Accepted) / counted, rounded DOWN, so
+ML is 1 up to the maturity target (shown in the Essential Eight view).  Percent = (Compliant + Accepted) / counted, rounded DOWN, so
 "100%" never hides an open control.  Get-ComplianceGroupRows does the same per group of the group files.
 Get-ServerCompliance classifies one server and keeps the result in the check-row cache under
 "Compliance<ML>|<server>", so it is dropped with that server's rows (a new audit, a tailoring change)
@@ -1703,7 +1868,8 @@ in a PictureBox (the old image is disposed on every repaint); the executive summ
 picture as an inline PNG (ConvertTo-ImageTag), so the report is one file that can be mailed.
 Green = compliant, BLUE = compliant by tailoring, red = not compliant: green only ever means "in place".
 THE EXECUTIVE SUMMARY - Get-ComplianceExecutiveHtml: for a manager, not a technician - the charts first
-with the headline in sentences, a card per group (two small donuts, New-ComplianceDonut; lowest first,
+with the headline in sentences (in the ASD Essentials view the table of the domains follows), a card per
+group (its ISM donut, in the Essential Eight view both donuts, New-ComplianceDonut; lowest first,
 at most 24, every group in the table under them), the main gaps (controls not met on the most
 servers, by name and priority), the risk decisions that reach a server in the report (who, why, the
 review date, still in force or overdue), how the figures are worked out, and a line per server with
@@ -1768,10 +1934,10 @@ ON THE HEALTH TAB - all from the saved answer (Get-DirectoryTable), no server as
 Run the collector on a domain controller:  & $RemoteDirectoryScript
 '@ }
 
-    [pscustomobject]@{ Title = 'E11. SQL Server and Certificate Services - the Roles collector'; Source = 'RemoteRolesScript'; Explain = @'
-Two roles are read from the server that holds them, with every Health check, every Security
+    [pscustomobject]@{ Title = 'E11. SQL Server, Certificate Services and DNS Server - the Roles collector'; Source = 'RemoteRolesScript'; Explain = @'
+Three roles are read from the server that holds them, with every Health check, every Security
 audit and the self-check (lib\49-ServerRoles.ps1).  RemoteRolesScript runs ON every server
-and answers at once where it finds neither (SQL.Read=None, CA.Read=None).
+and answers at once where it finds none (SQL.Read=None, CA.Read=None, DNS.Read=None).
 SQL SERVER - no connection is made to an instance
   the registry    ...\Microsoft SQL Server\Instance Names\SQL names the instances; under each
                   instance id: Setup (version, edition), MSSQLServer (LoginMode, AuditLevel,
@@ -1790,22 +1956,239 @@ CERTIFICATE SERVICES - ...\Services\CertSvc\Configuration\<name of the CA>
   CertSrv application in the web server's applicationHost.config.
   A binary value handed back by a function arrives as its bytes one by one: the collector
   counts them and puts them together again ([byte[]]) before it reads a time or an access list.
+DNS SERVER - the server's own DnsServer commands; no name is looked up
+  Get-DnsServerZone          every zone: its type, kept in the directory or a file, signed with
+                             DNSSEC or not, forward or reverse, made by Windows itself or not
+  Get-DnsServerRecursion     whether the server resolves for others
+  Get-DnsServerForwarder     how many forwarders, and whether the root hints are used
+  Get-DnsServerSetting -All  EnableDnsSec
+  Get-DnsServerTrustPoint    the trust anchors it validates with, and the state of each
 WHAT TRAVELS
-  "SQL.Key=Value" and "CA.Key=Value" lines in the same table as the Settings lines ($c.S).  A
-  list is rows with ; between them and | between the fields: Get-RoleRows splits them,
-  Get-SqlInstances and Get-RoleCertificate turn a row into an object.
-THE CHECKS - H-SQL-01..03, SEC-SQL-01..07, H-CA-01..03, SEC-CA-01..06
+  "SQL.Key=Value", "CA.Key=Value" and "DNS.Key=Value" lines in the same table as the Settings
+  lines ($c.S).  A list is rows with ; between them and | between the fields: Get-RoleRows
+  splits them; Get-SqlInstances, Get-RoleCertificate and Get-DnsZones turn a row into an object.
+THE CHECKS - H-SQL-01..03, SEC-SQL-01..07, H-CA-01..03, SEC-CA-01..06, SEC-DNS-01..02
   Each begins with Get-RoleGate: the role is not on the server = not applicable; it was not
-  read = Amber with the reason; else the check goes on.  The certificate templates are the
-  directory's: SEC-AD-30..33 (topic E10).
+  read = Amber with the reason; else the check goes on.  A result saved before the collector
+  read the DNS server has no DNS line: its two checks say the role was not read.  The
+  certificate templates are the directory's: SEC-AD-30..33 (topic E10).
+  SEC-DNS-01 judges the forward lookup zones the server is the primary of (Get-DnsZones marks
+  them Judged: not a reverse zone, not _msdcs, not TrustAnchors, not one Windows made).
+  SEC-DNS-02 judges a server with recursion on: an active trust anchor of the root zone passes.
 ON THE HEALTH TAB - Get-RolesDetailsSections (the server's page) and Get-RolesReportSections
   (the report's tables); the grid has no column for a role.
 Run the collector on a server:  (& $RemoteRolesScript 24 7).Lines
 '@ }
 
-    # =================================================================  PART F - GUI AND FAULT FINDING
+    [pscustomobject]@{ Title = 'E12. ASD Essentials - domains, evidence, the audit''s rating and the assessor''s, the roll-up'; Source = 'Get-EssentialsRollup'; Explain = @'
+The console shows one framework at a time (security\profile.json: framework; Get-SecurityFramework).
+The checks, their ISM controls and the tailoring are the same in both; Set-SecurityFrameworkView
+puts the window in the look of the one in force:
+   ASD Essentials (the default)   the page "ASD Essentials", the box of the domains on the
+                                  Security profile page, the column "Essentials action" on the
+                                  Controls page
+   Essential Eight                the ML column, the maturity target, the Essential Eight donut,
+                                  and SEC-PAT-02 (Get-SecurityChecks leaves it out otherwise)
+THE DATA (lib\44-Security-Essentials.ps1)
+   data\asd-essentials.psd1       ASD's domains, principles and actions, generated from its
+                                  assessment evidence guide (Get-AsdEssentials: lookup tables)
+   data\essentials-evidence.psd1  Evidence: Control -> Action, with Shows - what the check's
+                                  result says about the action - Ne / Pe, the statement of
+                                  ASD's indicators the check speaks to, and Fe, the statements
+                                  of "fully effective" its result is evidence for.  Rated: the
+                                  actions the audit rates, each with what is left to the assessor.
+                                  Successors: a control of today's ISM that stands where a
+                                  rescinded one stood which the guide still names.  NotUsed: a
+                                  control the guide names that is left out, and why.  Toolkit:
+                                  what the toolkit itself puts in place for an action - Fact,
+                                  Does, Not.  Kept by hand.
+   data\essentials-domains.psd1   Rules: Domain, Fact, Is, Unless, Why - what places a server in
+                                  a domain - and Default.  Kept by hand.
+   Get-EssentialsCheckIndex       check -> actions and action -> checks, through the controls a
+                                  check cites.  A check counts once for an action.
+DOMAINS  Get-ServerDomainInfo says where a server belongs and what placed it there, the first
+   of these that holds:
+      its own entry       "; essentials: identity, privileged" on its group-file line, or
+                          "; essentials: none" - in place of everything below
+      its group's "none"  "# essentials: none" in the group file: in no technical domain
+      the rules           Get-EssentialsAuditDomains tries every rule on what is on record of
+                          the server (Get-ServerDomainFacts: its class, whether it is a domain
+                          controller or a certification authority, the features and products
+                          of its inventory, whether the toolkit runs on it); the domains of
+                          the group's own directive ("# essentials: critical") are added
+      the default         once the inventory has been read; until then the server is "not
+                          read yet" and in no domain
+   Kept in the check-row cache under "Domains|<server>".  The two capability domains take every
+   server, User devices none (Get-EssentialsDomainServers).  The box on the Security profile
+   page (New-EssentialsDomainBox) lists the servers; its two buttons open one window
+   (New-EssentialsDomainForm) for the ticked servers or for a group file.
+   Save-EssentialsDomainChoice writes what was chosen - Set-ServerAttribute for a server's
+   line, Set-GroupDirective for the file - re-reads the group files in place and drops only the
+   "Domains|" entries, so the check rows stay worked out.
+EVIDENCE  Get-ServerEssentialsEvidence counts one audited server's rows per action, in the
+   classes of the compliance figures (topic E9) and two more for a row that is not assessable:
+   Outside (the check reads nothing on a server) and NotJudged (it read the server and could
+   not judge it).  Kept in the check-row cache under "Essentials|<server>", so it goes with the
+   server's rows.  Get-EssentialsEvidenceTotals adds the servers of a domain up in one pass;
+   Get-EssentialsEvidence turns one action's counts into the cell: "12 met, 3 not met, 1 by
+   tailoring - 4 check(s), 6 server(s)".  The counts are also kept per statement of ASD's
+   indicators (the Ne and Pe of the evidence rows), for the audit's rating, and per statement
+   of "fully effective" a row names (Fe), for the statements in evidence.
+CONTROLS  Get-EssentialsControlFacts gives, for an action, the controls ASD's guide names, the
+   controls the checks that count for it cite, and how many of the named ones are cited.  A
+   named control that was rescinded counts through the control that stands where it stood.
+   Get-EssentialsControlCell writes them as a cell: "2 of 11 cited: ISM-1409 ISM-1622".  The
+   cell of an action is kept with the check index: a grid asks for it once per domain.
+THE TOOLKIT ITSELF  The Toolkit table names the actions the toolkit does part of, each with a
+   reading of the toolkit's own records (Get-EssentialsToolkitFact): the record of Find hosts,
+   the results on record for the servers of the domain (inventory, security audit, status
+   check, scripts audit, an update read in effect), the update files with their signatures,
+   the vendor's ratings, the change log, the expected settings and the tailoring rules.
+   Nothing is asked of a server and no file of a library is read again.
+   Get-EssentialsToolkitFacts gives the rows of one action in one domain and keeps each
+   reading with the assessment; a domain with no server of the toolkit has none, and domains
+   that hold the same servers share a reading that counts servers.  The cell shows them after
+   "toolkit:", the action's page and the report under a heading of their own.  No rating
+   comes from them.
+THE AUDIT'S RATING  Get-EssentialsAuditFinding, for an action of the Rated table in one domain,
+   over the audited servers of the domain:
+      not effective        a "not effective" statement whose checks have a result short and
+                           none met
+      partially effective  a result short that no such statement accounts for
+      no rating            nothing short ("no gap found"), or nothing to go by yet
+   Met = compliant, accepted by tailoring, or an update still inside its timeframe.  It never
+   gives "fully effective": the checks read part of what an action asks, and Open says what is
+   left to the assessor.
+STATEMENTS IN EVIDENCE  An evidence row names with Fe the statements of "fully effective" that
+   say what its check reads.  Get-EssentialsInEvidence, for an action in one domain: a
+   statement is in evidence when every result of the checks that name it is met on the audited
+   servers - none short, none unread, none left unjudged; a result accepted by tailoring
+   counts as met.  It gives the cell ("FE-1", or "FE-1 (11 of 12 servers)" where not every
+   server is audited), the statement in ASD's words and what it rests on.
+   Get-EssentialsAssessment keeps them as InEvidence; the row of an action carries the cell
+   and its colour (Cells, for Set-GridRows), the roll-up the number of actions that have one.
+   It is evidence and never a rating: no rating in force and no figure of the roll-up comes
+   from it.
+RATINGS  Set-EssentialsRating writes the assessor's rating of one action in one domain to
+   security\essentials-ratings.json: rating, reliedOn (the evidence given with the rating),
+   reason, by, date.  Get-EssentialsAnswerGap says what an answer lacks before a window records
+   it, after ASD's process guide: a rating of partially or fully effective needs its evidence,
+   one below fully effective its reason - the gaps found; "not effective" needs no evidence and
+   "not assessed" neither.  It names the box that lacks it, and Set-EssentialsAnswerGap shows
+   that box in the colour of something to act on, until it is written in
+   (Reset-EssentialsAnswerBox).  Where nothing is on record for the action in the domain
+   (Test-EssentialsNothingOnRecord), "not effective" is offered the reason "No evidence
+   exists." (Set-EssentialsReasonOffer).  A rating that needs its evidence opens an empty
+   Evidence box on the statements in evidence (Set-EssentialsEvidenceOffer); an offer left
+   unchanged goes again with a rating that needs none.
+   Get-EssentialsEffectiveRating gives the rating in force: the assessor's record, else the
+   audit's, else not assessed.  The rating window (New-EssentialsRatingForm) opens on the
+   audit's rating where no record exists.
+THE SURVEY  Run survey... (Invoke-EssentialsSurveyAction) asks about the actions an assessor
+   rates, one question after another, in a window of its own (New-EssentialsSurveyForm).  It
+   opens on the first question with a domain still to answer - where the last run left off -
+   and the list at its head pulls up any other:
+      Get-EssentialsSurveyItems    the questions: one per action with a domain that is open or
+                                   holds an assessor's answer - Domains, Open (no rating in
+                                   force when the survey began), Recorded (an assessor's answer
+                                   then), Ask (those of the two the survey asks about: of the
+                                   domain surveyed, or all), Answers (domain -> the answer on
+                                   record, kept up as the run records).  A domain the audit
+                                   alone rates is in neither list
+      Get-EssentialsSurveyTitle    a question in the list: the action, its principle, and how
+                                   far it is answered (Get-EssentialsSurveyOpen: the domains
+                                   asked about that hold no answer yet)
+      Set-EssentialsSurveyPage     puts the window on a question: what the action asks, its
+                                   notes (Get-EssentialsSurveyNotes: the controls ASD names as
+                                   potential evidence sources, those the checks cite, what the
+                                   audit leaves to the assessor), a row per domain with what
+                                   is on record, ASD's indicators beside each rating
+                                   (Get-EssentialsSurveyExamples), and the answer the domain
+                                   shown holds - the first one still open, else the first
+      Get-EssentialsSurveyTargets  the domains the answer goes to: the one picked; with "Same
+                                   answer for every domain" every domain without an answer and
+                                   every one that holds the same answer as the domain shown
+      Update-EssentialsSurveyOffer the reason offered for "not effective" where nothing is on
+                                   record for any domain the answer goes to; as a rating is
+                                   ticked, first the evidence (Get-EssentialsSurveyEvidence:
+                                   the statements in evidence that every domain of the answer
+                                   with servers holds, those domains named)
+      Save-EssentialsSurveyAnswer  Get-EssentialsAnswerGap, then Set-EssentialsRating per target,
+                                   in place of the answer the domain held
+      Step-EssentialsSurvey        Back, Skip, or on after a save: the same question again
+                                   while one domain at a time is asked and one is still open
+   An answer is on record as soon as it is saved, so a run can stop anywhere.  An answer that
+   differs in another domain is not among the targets of the one shown, and a domain the audit
+   alone rates is in no question's lists: the survey writes over nothing that is not on the
+   page.  Get-EssentialsSurveyOutcome counts what a run came to, for the log line.
+THE ROLL-UP - ASD's rules, over the ratings in force
+   Get-EssentialsPrincipleRating  the lowest rating among the principle's actions in the domain:
+                                  one action not effective = not effective; otherwise one not
+                                  yet assessed = not assessed
+   Get-EssentialsPrincipleState   the same with how far the principle has got: "Not assessed
+                                  (1 of 3 rated)" while some of its actions are rated
+   Get-EssentialsRollup (below)   per domain: the principles at each rating, and the percentage
+                                  = (fully effective + 0.5 x partially effective) / the
+                                  principles that apply, rounded DOWN; N/A while none is assessed.
+                                  "Part rated" counts the principles not assessed yet that hold
+                                  a rated action; ActionCounts is the actions by rating
+SHOWN  Update-SecurityEssentialsPage fills the two grids of the page; Get-EssentialsActionHtml
+   is the page of one action (what ASD asks, the rating in force, the statements in evidence,
+   the checks with their results on the servers of the domain, what the toolkit itself puts in
+   place, ASD's indicators);
+   New-EssentialsChart draws two bars per domain - the principles by rating and, thinner, the
+   actions by rating, where an action rated partially effective shows before its principle can
+   take a rating; Export-EssentialsReport writes reports\Security-Essentials-<stamp>.html.
+   A rating written repaints the chart and the page alone (Update-SecurityRatingViews): no
+   check row depends on one.  Nothing here talks to a server: it reads the audit already made.
+'@ }
+
+    [pscustomobject]@{ Title = 'E13. Patch timeframes - what the vendor says of an update, and the record of the status checks'; Source = 'Update-StatusVerified'; Explain = @'
+The ISM counts the time to patch from the day an update is released, and shortens it where
+the vendor rates a vulnerability critical or reports it as exploited.  Five checks:
+   SEC-PAT-01  the oldest update the server lacks: two weeks, seven days internet-facing
+   SEC-PAT-02  Essential Eight view only: one month, two weeks internet-facing
+   SEC-PAT-03  every update the server lacks by its own rating: critical = seven days (48 hours
+               internet-facing), exploited = 48 hours (24 hours internet-facing)
+   SEC-PAT-04  the newest update the server has is verified: a status check read its build
+   SEC-PAT-05  that update was read in effect within its own timeframe
+WHICH UPDATES ARE KNOWN - Get-KnownUpdates, the newest first, from two places:
+   patches\update-ratings.json   written by the Download Toolkit on the internet side and
+                                 carried across (Get-UpdateRatings in 04-Patches.ps1): per
+                                 build the cumulative updates of the last months - KB, the build
+                                 number it brings (UBR), the day of release, how many of the
+                                 vulnerabilities it fixes are rated critical / reported exploited
+   data\product-patches.psd1     one entry per build, kept by hand; it may carry Critical,
+                                 Exploited and Rated
+   An update both name is taken from the carried file.  Get-PatchReference gives, for a server's
+   build, the known updates and the ones it lacks (Missing, the one released first at the head).
+THE TIME  Get-PatchHoursOut counts from the END of the day of release in the vendor's time
+   (08:00 UTC of the next day): the hours an update has been out for certain.  Get-PatchLimit
+   gives the hours and the ISM control for a rating and a server class; Get-PatchRating reads
+   the rating of one update, $null where neither place has it - SEC-PAT-03 then judges nothing.
+THE RECORD - Update-StatusVerified (below), called by Get-ServerStatus for every answer
+   A status holds a line per known update of its build: "KB|UBR|first read in effect|last read
+   missing".  A server below an update: the last-missing time is this check.  At or above it:
+   the first-in-effect time is set once and stays, with the last-missing time before it.  The
+   lines travel with the status into state\servers\ (14-State.ps1), so they outlive the window.
+   Get-PatchVerified reads one update's line.  A reboot sent from the tool takes the status of
+   its servers out of the table: Set-StatusVerifiedKept puts their lines by first, and
+   Get-StatusVerifiedEarlier hands them to the next answer, which goes on from them.
+   SEC-PAT-05: Pass = read in effect within the timeframe.  Fail = a status check AFTER the
+   timeframe still read it missing - the only case that is certain.  No check before the first
+   that read it in effect: not assessable.  The timeframe ended between two checks, or within
+   the day the release is known to: Amber, and the row says which.
+SHOWN  Get-KnownUpdateRows is the table "Cumulative updates known for build N" on the page of
+   a server (O/S Patching tab); Get-KnownUpdateReportRows the table "Operating system updates"
+   of the Security report.
+THE RECORD OF FIND HOSTS  Save-HostDiscoveryRecord (94-Networks-Hosts.ps1) writes what a Find
+   hosts came to into security\asset-discovery.json; SEC-AST-01 reads it with
+   Get-HostDiscoveryRecord - not assessable until one is there.
+'@ }
+
+    # =================================================================  PART S, CONTINUED - LICENSING
     [pscustomobject]@{ Title = 'S12. Licensing - the models, activation, KMS, RD Licensing CALs, RD Session Hosts'; Source = 'RemoteLicensingScript'; Explain = @'
-WHY (owner's ask 2026-11-06)
+WHY
   A licence reconciliation needs, per server, the model that applies and the count it is driven by -
   cores, processors, VMs, CALs - beside the activation state: Windows activation and its channel on
   every server, the KMS hosts and their counts, every RD Licensing server's CAL packs (installed,
@@ -1852,16 +2235,493 @@ THE REPORT, THE PAGE, THE CHECKS
   and channel, KMS hosts, RD Licensing servers and every CAL pack summed, RD Session Hosts, SQL
   Server by edition, Exchange) and Licensing by server (Get-LicensingRows); the browser prints the
   HTML to PDF.  The Licensing button of the Software console shows the same page
-  (Get-LicensingReportHtml); a server's own page comes from Get-LicensingDetailsHtml.  The Security
+  (Get-LicensingReportHtml); a server's Security page has the short form of its own.  The Security
   audit collects it too, for SEC-LIC-01 Windows activated (grace = Warn), SEC-LIC-02 RD Session Host
   licensing configured (High: the grace period ends in refused connections), SEC-LIC-03 RD Licensing
   CALs available, none temporary, server activated, SEC-LIC-04 KMS host threshold reached.
 '@ }
+
+    # =================================================================  PART N - THE NETWORKS CONSOLE
+    [pscustomobject]@{ Title = 'N1. The Networks console - RemoteNetworkScript'; Source = 'RemoteNetworkScript'; Explain = @'
+WHAT IT IS FOR
+  How the servers of a group hang together: where each is on the network, what listens on it
+  and for whom, which servers talk to which, what goes outside the fleet, and what Windows
+  Firewall does with each listening port.  Read-only, like Health and Security.
+THE COLLECTOR  (91-Networks-Reading.ps1; it runs on the server through Invoke-Collector, B4)
+  Get-ServerNetwork sends RemoteNetworkScript.  The answer is lists of text lines with | between
+  the fields - small to send, and readable in the saved results:
+    Adapters, Routes      the addresses with their prefix, gateways and DNS servers; the IPv4
+                          routing table
+    Listeners             TCP or UDP | port | process id | the addresses it is bound to
+    Connections           in or out | process id | port | remote address | how many
+    Processes             the program behind a process id: its file, product, services, account
+                          and IIS application pool
+    HttpUrls, Sites       the addresses HTTP.sys answers, and for which request queue; the IIS
+                          sites with their bindings and applications
+    Shares                share | folder | description - the folders the server shares
+                          (Win32_Share, the shared folders only: type 0), 500 at most
+    FwProfiles, FwActive  each profile (on or off, its defaults) and which one is in force
+    FwRules               of the rules in force those that can say something about a port that
+                          listens here: every rule that blocks, and the inbound rules for a
+                          listening port, for any port or for the dynamic RPC ports (at most
+                          NetworksMaxRules; FwRulesOther counts the ones left out).  A rule's
+                          list of remote addresses is kept up to 200 entries, the rest counted
+  Nothing is sent from one server to another, and nothing is left running on a server.
+ONE CHECK IS ONE MOMENT
+  A connection is there only while it is open, so Merge-NetworkSeen adds each reading to the
+  ones before it and keeps the sum with the saved results (topic F9):
+    in or out | program | port | remote address | first seen | last seen | readings | most at once
+  The program is kept by name (Get-NetworkProgramLabel: a service host with its services, a web
+  server's worker with its pool) - a process id means nothing at the next check.  A row that no
+  check has seen for NetworksKeepDays goes.  The check's own WinRM session is not a finding
+  and is left out.  A check that fails leaves the last good reading as it is.
+THE CONSOLE  (90-Console-Networks.ps1)
+  The views on the left, the table of the view at the top, the rows behind its selected line
+  under it: Servers, Subnets, Listening ports, Connections, Outside the fleet, Firewall, File
+  shares, Hosts not in a list (topic N6), Applications - and Migration when the Settings tab
+  switches it on.  The banner of the tab says what it is for: Network, Host and Application discovery.  $script:NetworksViews
+  holds the columns of every view; Update-NetworksView and Update-NetworksDetail fill them.
+  Update-NetworksTree lists the views.  Hosts not in a list stands out there: the tree's own
+  font is bold, and every other entry is given the plain one ($script:Gui['NetworksTreePlain']).
+  A table names traffic by its direction at the server it is said of: ingress arrives at a
+  listening port, egress leaves for one.  The rule tables keep Windows Firewall's own words.
+  An address outside the fleet has its Name beside it - in the view, on the page of a server and
+  in the report (Get-NetworksOutsideRows -Names, Get-SeenAddressNames; topic N6 says where a
+  name comes from).
+  FILE SHARES  Get-NetworksShareRows gives a row per share with the path it is reached by: the
+  name the server has in its list, then the share (ConvertFrom-NetworkResult makes it).  Under
+  the selected one Get-NetworksShareCallerRows lists who was seen connected to TCP 445 of the
+  server - a connection is to the file sharing as a whole, not to one share.  The page of a
+  server, the report, the servers of an application and the migration facts name the shares
+  too (Get-ServerSharesText).  A reading taken before the check read the shares says "not read
+  yet" (SharesRead).
+  The Network map (topic N5) draws the same model in a window of its own; the report holds the
+  map of everything and the map of each application.
+'@ }
+
+    [pscustomobject]@{ Title = 'N2. Get-NetworksModel - subnets, routes, connections'; Source = 'Get-NetworksModel'; Explain = @'
+Every table and the Network map read ONE model, built from the last good readings of the servers
+shown and kept until one of those readings changes (its Stamp):
+  Servers   name -> the reading, parsed once (Get-NetworkParsed, ConvertFrom-NetworkResult)
+  Owner     address -> the server that has it.  This is what turns "a connection to an
+            address" into "a connection to that server"
+  Subnets   worked out from each adapter's address and prefix: the members, and the gateways
+            the members use there.  An address without a usable prefix (none, or wider than
+            /8) is in no subnet: it must not make every address one of the fleet's own
+  Edges     a connection between two servers shown: From, To, Port, the calling programs, in
+            how many readings, first and last seen, and who saw it - the caller, the listener
+            or both.  The Service and Role of the port come from what listens there
+  Outside   a connection to or from an address that no server shown has
+  Local     a connection between two programs of one server
+A server answers for itself only, so a server of another group is "outside" until its group is
+shown with this one - (all groups) shows the fleet as one.
+SUBNETS  Get-NetworksSubnetRows says, for each subnet, which other subnets call its servers
+(Ingress from) and which its servers call (Egress to), counted from the edges by
+Get-NetworksSubnetPairs: two servers that share a subnet talk on that link and cross nothing.
+With -Places (Get-NetworksMapHostPlaces, topic N5) a row also counts the hosts in no list that
+have an address in the subnet, the stale records apart.
+A server's routes other than its default route and its own subnets are its static routes
+(Get-ServerStaticRoutes), named on its line under the subnet.
+NAMES  What a port or a program is called, and its role (Web, Database ...), comes from
+data\network-roles.psd1 (Get-NetworkService).  The port gives the name when the catalogue lists
+it; a program the catalogue lists gives the role - a database on a port of its own is still a
+database.  "Shared" marks what nearly every server has open, "ServerRole" what a server is
+there for all the same (the directory on a domain controller).
+'@ }
+
+    [pscustomobject]@{ Title = 'N3. Resolve-ListenerFirewall - what the firewall does with a port'; Source = 'Resolve-ListenerFirewall'; Explain = @'
+The Firewall column of a listening port is worked out from the rules, not tested: nothing is
+sent to the port.
+  1. The port is bound to the loopback address only        -> Local only
+  2. For each profile in force on the server (FwActive; when that was not read, every profile -
+     and the reasoning says so):
+       the profile is switched off                          -> off
+       the rules were not read                              -> unread
+       Get-ListenerRules: the inbound rules in force whose profile, protocol, port, program and
+       service all fit the listener.  A rule for "RPC" fits a TCP port of the dynamic range
+       when the program and the service fit, and the reasoning says so
+       a block rule for every address applies               -> blocked (it wins over an allow)
+       an allow rule applies                                -> allowed; From = its addresses
+       no rule applies                                      -> the profile's inbound default
+  3. One word for the server: Firewall off when a profile in force is off; else Allowed when one
+     allows; else Not read when the rules were not read; else Blocked.  ByRule tells a port a
+     block rule shuts from one that nothing lets in.
+The verdict comes with the rules that applied (the rows under the table) and the reasoning in
+words (the server's page).  A rule that asks for an authenticated connection (IPsec) is named.
+A BLOCK LIST  A block rule for listed addresses that names no port, program or service fits
+  every port alike.  It is no rule of any one port: listed under each it would say the same
+  thing on every line and hide the rules that are about that port.  Get-ServerFirewallSummary
+  says it once for the server (Lists).
+ONE CONNECTION  Resolve-ConnectionFirewall judges a port for ONE caller: of the rules that fit
+  the port it keeps those whose addresses take in an address of the caller
+  (Test-FirewallRemoteAddress: an address, a range, a subnet, LocalSubnet, DefaultGateway).  A
+  block list is there only when the caller is on it.  A list that cannot be compared - a
+  keyword such as Internet, or more entries than the check keeps - is counted in the text and
+  decides nothing.
+THE SUMMARY  Get-ServerFirewallSummary puts a server's listening ports in groups by who may
+  reach them - open to any address, open to listed addresses, blocked by a rule, blocked
+  because no rule lets them in, local only - each with the rules that make it so
+  (Get-NetworksFirewallReachRows: the rows of the Firewall view).  The rule tables stay on the
+  server's page and in the report.
+A LONG LIST OF ADDRESSES  Get-FirewallAddressText writes a rule's remote addresses with a space
+  after each comma, so that a table cell can break the line, and of a long list the first ones
+  and how many there are.  The server's page gives each long list whole under the table
+  (Get-NetworksAddressListLines); the report's CSV has it in a column of its own.  Those tables
+  have column widths that add up to the page, so one long cell cannot push the others aside.
+It is the server's own firewall only: a firewall on the network between two servers is not
+known here, and the Help page says so.
+'@ }
+
+    [pscustomobject]@{ Title = 'N4. Applications, candidates, tiers and the migration facts'; Source = 'Get-CandidateApplications'; Explain = @'
+An application is a set of servers with a name the administrators gave it
+(92-Networks-Applications.ps1).
+THE FILE  settings\applications.json, shared by everybody who uses the toolkit folder.
+  Save-Application reads the file first and changes only its own entry, so two administrators
+  who each name one both keep theirs.  Save-TeamFile writes beside the file and then moves the
+  new one over it - a half-written file never replaces a good one - and a file that could not
+  be read is first copied aside (<name>.unreadable-<when>.json).  Read-TeamFile reads it again
+  only when it has changed on disk.  The Shared Links console keeps portals.json the same way.
+CANDIDATES  What the readings say may be an application, for an administrator to confirm.
+  Get-ApplicationLinks picks the connections that can make two servers one application:
+  between two servers shown, to a port that is not one nearly every server uses (Shared in
+  data\network-roles.psd1), not to a port of one server that more than ApplicationHubCallers
+  (10) servers call - that is a service of the fleet, whatever it is called - and not from a
+  server that calls more than that many servers (a backup, monitoring or discovery server).
+  Get-CandidateApplications leaves out every server that is in a named application already and
+  offers two kinds:
+    a set     the servers those links join (union-find).  Evidence: who calls whom, on what
+    a server  joined to no other, that listens as a tier (a web server, a database).
+              Evidence: what it listens as, and its web sites
+  The name offered is the web site's when the servers have exactly one of their own, else the
+  lead server's - the database server, else the web server - "and N more".  A site name that
+  two candidates would share, or that a named application has, is followed by the lead
+  server's.  A candidate has no entry in the file: "Confirm candidate..." opens the editor with
+  its servers ticked, and OK saves it as a named application - or, with Part of, adds them to
+  a named application it is linked with.
+LINKED WITH  Set-ApplicationLinkedWith (run by Get-ApplicationList) gives each application what
+  joins it to the servers outside it, from the same links: per server and direction (ingress,
+  egress) the ports, and where that server is - in a named application, a candidate or none.
+  A server put in a list after its application was named is the common case; whether it
+  belongs to the application or is one of its own is the administrator's call.  A named
+  application is to review (Review) for each linked server in no named application that its
+  Reviewed list does not hold.  New-ApplicationEditorForm lists those servers after its own;
+  Save-ApplicationEditor saves the ticked ones, and the ones the window offered and that were
+  left unticked go into Reviewed - in the file, so the next window and the next administrator
+  see the same.  Resolve-NetworksTreeWant keeps the line selected on the left with a candidate
+  whose servers changed, or that was confirmed.
+TIERS  Get-ServerTierInfo: a server's tier is what it listens as - Database when a database
+  listens on it, else Web when a web server does, else Application.  The ports nearly every
+  server has open do not count, unless they are what the server is there for.
+MIGRATION  Off until the Settings tab switches it on (NetworksMigration).  Get-MigrationFactRows
+  lists per server what the consoles have read already - operating system, machine, processors,
+  memory, disk, SQL Server instances, web sites, what it depends on and what depends on it -
+  and "Not read yet" names the checks that have not run.  A server in no named application has
+  a tier there only where it listens as one (a domain controller has none).  Set-ApplicationStrategy records the
+  strategy chosen for a named application, one of $script:MigrationStrategies or none.  The
+  toolkit records the choice; it does not make it, and it suggests none.
+'@ }
+
+    [pscustomobject]@{ Title = 'N5. The Network map - scene, layout, picture, window'; Source = 'New-NetworksMapScene'; Explain = @'
+One picture of how traffic runs, top to bottom: who comes in (ingress), the servers, where
+they go (egress).  It reads the model of topic N2 and asks no server anything
+(93-Networks-Map.ps1).  Four steps, each a function that can be run on its own:
+1. THE SCENE  New-NetworksMapScene -Scope ... -Item ... says WHAT a map holds - no co-ordinates:
+     Everything       the addresses outside the fleet that call in, every subnet with its
+                      gateway and its servers, the addresses the servers call
+     A subnet         who calls into it, its servers, what they call
+     A server         who calls it, what listens on it and what its firewall does with each
+                      port, the programs that call out, and what they call
+     An application   who calls it, its servers by tier, what it calls
+   Bands hold lanes (web, application, other servers, database, the services of the fleet),
+   lanes hold boxes, edges join boxes.  -Outside $false leaves out the addresses outside the
+   fleet; -Common $false the services nearly every server uses (Shared in the catalogue).
+   Complete-NetworksMapScene keeps a map readable: the busiest boxes of a lane are drawn, the
+   rest counted ("+N more"), and a long list of outside addresses becomes one counted box.
+   Notes say what was left out; the tables always list everything.
+   THE HOSTS IN NO LIST are part of every map that shows the addresses outside the fleet.
+   Get-NetworksMapHosts takes the candidates of topic N6 that have an address - what the
+   readings saw, else what Find hosts asked the host at, never a public one - and
+   Get-NetworksMapHostPlaces says in which subnet of the servers shown each lies.
+   Add-NetworksMapHostNodes gives a subnet two lanes under its servers: HOSTS IN NO LIST, and
+   STALE RECORDS in grey (the Online column of the host says "Stale record") - one row of
+   each on the map of everything, two on the map of a subnet.  Add-NetworksMapFlows sends a
+   connection with such a host to its box (the scene's HostAt).  A host elsewhere is a box
+   among the callers or the called, under its name (Add-NetworksMapOutsideNode).  A window
+   reads the hosts once for all its maps (-Hosts).
+2. THE LAYOUT  Set-NetworksMapLayout gives everything its place.  A band has two parts: a
+   column at its left for its words and nothing else (its name, what is said of it, where it
+   leads, the names of its rows - broken into lines by Split-PictureLines), and right of it
+   the boxes in rows.  The lanes of a subnet stand side by side while one row holds them
+   (Get-NetworksMapOneRow), else under each other.  The sizes are in $script:NetworksMapMetrics.
+3. THE PICTURE  New-NetworksMapPicture draws frames and words, arrows, boxes and the arrows'
+   words in that order.  WHY NO HEADING CAN LIE UNDER AN ARROW: an arrow starts and ends on a
+   box, each of its pieces stays between its two ends, and past a row of boxes it runs
+   through a gap (Get-NetworksMapWay) - so it never leaves the part of the picture that is
+   for boxes, and the words of the bands are not there.  It holds for any number of arrows,
+   because it comes from where things are put and not from where the arrows happen to run.
+   A port is written once: a box that listens says it itself, and the same words into one
+   box are written at one arrow.  The words go where nothing else is (Test-NetworksMapFree:
+   no box, no other words, no edge of a band); an arrow that finds no such place carries a
+   dot.  The services nearly every server uses are drawn pale.
+   Get-NetworksMapClashes checks a drawn picture: every word in its column, no arrow through
+   the column or through a box, no words over anything.  It says nothing when all is well.
+4. THE WINDOW  New-NetworksMapForm; its state is in the form's Tag.  The picture records what
+   lies where (Hits); a click asks Get-NetworksMapHit, and Invoke-NetworksMapClick goes to
+   the map of that server, subnet or application - on a host in no list it opens the page of
+   the host over the map (Show-HostDetails) and stays.  The map it leaves is kept for Back
+   (Set-NetworksMapScope, Invoke-NetworksMapBack).  Save as PNG... writes the picture as drawn.
+THE REPORT  New-NetworksMapBitmap makes one map as a picture; Export-NetworksReport embeds the
+   map of everything and the maps of the first 20 applications (ConvertTo-PictureHtml).
+'@ }
+
+    [pscustomobject]@{ Title = 'N6. Hosts not in a list - the directory, the readings, a group file'; Source = 'Get-HostCandidates'; Explain = @'
+The servers and workstations that are known and that no group file names: candidates for a
+server list (94-Networks-Hosts.ps1).  Only the online check sends anything to a host, and only
+with the tick of the window Find hosts... opens.
+WHERE THEY COME FROM
+  The directory   Find-NetworkHosts asks every domain of the forest this computer is in
+                  (Get-HostDomainNames) for its computer accounts, by LDAP, as the user of the
+                  window (Read-HostDirectory).  ConvertTo-HostRecord says what an account is:
+                  a Server or a Workstation by its operating system, a Domain controller, a
+                  Cluster name (an account, not a computer), or Other.  A domain that does not
+                  answer is named, and the others are read all the same.
+  The readings    Get-HostSeenAddresses: the addresses the Network checks saw in a connection
+                  with a server of a list, that no server of a list has, in a private range or
+                  a subnet of the fleet.  They come from the model of topic N2, built here for
+                  the servers of EVERY list (Get-HostsModel) - a host is a candidate when no
+                  list has it, whatever group is shown.
+  DNS             Resolve-HostAddressName asks for the name of each such address: DNS only, so
+                  nothing goes to the address itself.  An address with a name is lined up with
+                  its account.  Where DNS has no name for an address (no reverse record), it
+                  is asked the other way round - Resolve-HostNameAddresses, for the address of
+                  the listed servers without a reading, then of the accounts, the one that
+                  logged on last first.  The first name that has the address keeps it.
+  What was found is kept in $script:HostDiscovery for as long as the window is open.
+A DOMAIN OUTSIDE THE FOREST  The login of the window reads its own forest.  Get-HostOtherDomains
+  lists the domains outside it that Find hosts asks too: a domain an account of the operator's
+  list is assigned to, and the domain of a listed server that is asked over WinRM with such an
+  account (or with the login, once the server answered a check: a trust leads there).
+  Test-HostDirectoryDomain looks in DNS for a domain controller first - the name of a server may
+  end in a DNS suffix that is no domain.  Get-HostDomainAccount picks what to ask with: an
+  account whose password the window has and that was not refused, else the login, else the
+  password is asked for once (Get-PatcherCredential, topic B6).  Read-HostDirectory -Credential
+  logs on to that directory with it, signed and sealed; the password goes nowhere else, which
+  is why the directory is read from this computer and not through the server.  A refusal there
+  is kept like a refused first logon (Register-AccountRefusal).
+  An address the DNS of this computer has no name for is then asked of the DNS of one listed
+  server of each such domain (Update-HostNamesByServer picks them with Get-HostNameServers):
+  Read-HostNamesByServer runs $script:RemoteHostNamesScript there through Invoke-Collector -
+  one WinRM call, DNS only - and keeps only an address it asked for with what can be a host
+  name.  The answer is of that search: the HostNames table is never saved (14-State.ps1).
+THE NAME OF AN ADDRESS  Update-HostAddressNames does the asking.  Find hosts calls it for every
+  address, with the full limits.  A view that shows names (Outside the fleet, Hosts not in a
+  list, the page of a server, the report) calls it too: then only the addresses not asked yet
+  in this window are asked, for a few seconds at most, so DNS is asked once for an address; a
+  pass that runs into its limit sets Held, and no view asks again until Find hosts has.  A
+  public address is never asked.  Get-SeenAddressNames gives address -> name: a server of
+  another list by its own reading (the model's Owner), any other address by what DNS said.
+  Until the directory is read, a host DNS names has the kind "Directory not read".
+ONLINE OR NOT  With -Online - the tick of the window - Find-NetworkHosts ends with
+  Update-HostOnline: every host that is in no list, the servers first and 2,000 at most, is
+  asked at the address the readings saw, else at the first one DNS has for its name that lies
+  in a private range or in a subnet of the fleet - a public address is never asked.
+  What is private is decided in one place, Get-NetworksMapAddressKind (topic N5), for the map,
+  the names and this check alike: the private ranges, and the public ranges the Settings tab
+  names as used inside (NetworksInsideRanges, read by Get-NetworksInsideRanges; each range is
+  checked by ConvertTo-IPv4Range when it is saved - /8 or narrower).
+  Test-HostAddressesOnline sends each address one ping and opens one connection to the WinRM
+  port ($script:Config.WinRMPort), a hundred addresses at a time, and closes it at once: no
+  logon, nothing is read.  The answers are kept in $script:HostDiscovery.Online by host.
+  Get-HostOnlineText makes the word of the Online column of one: "Yes: ping, WinRM",
+  "No answer", "No address in DNS", "Not asked: public", "Not checked" - and "Stale record"
+  where nothing answered and the last logon of the account is more than 90 days back
+  (StaleDays).
+IN A LIST OR NOT  Test-HostNameListed: a host is in a list when a group file has its name, or
+  its short name (Get-ServerLabel, A8).  The same short name under another domain is another
+  host.
+INTO A GROUP FILE  Add-HostsToGroup appends the names to the file of a group that is there -
+  the file keeps its encoding (Get-TextFileEncoding), its line ends and every line it has - or
+  writes a new <name>.txt in the toolkit folder (Get-GroupFileNameProblem says why a name
+  cannot be used).  A list takes host names, so an address without a name cannot be added.
+  Invoke-NetworksHostAction then reads the lists again (Initialize-ToolkitData), and every
+  console has the group.  Where a ticked row could not go in, Get-HostAddNoticeText says what
+  was added and names what was not.
+THE PAGE OF ONE HOST  A double-click on a host - or a click on its box on the map - opens
+  Get-HostDetailsHtml in the details window (Show-HostDetails): what the directory, DNS and
+  the readings know of it, the ports by which it and the listed servers call each other
+  (Get-HostPortRows), every connection (Get-HostConnectionRows), and what Find portals...
+  offers for it (topic P2).  Get-HostAddressPlace says where an address lies.  The page shows
+  what has been read and asks nothing.
+THE WINDOWS  New-HostFindForm is what the Find hosts... button opens first: the steps of the
+  search, the tick for the online check, and what in the server lists helps the search find
+  more (Get-HostFindText - Help shows the same lines).  Cancelled, nothing is asked.
+  New-HostGroupForm asks where the hosts go.  The state of each is in the form's Tag.
+'@ }
+
+    # =================================================================  PART P - THE SHARED LINKS CONSOLE
+    [pscustomobject]@{ Title = 'P1. The Shared Links console - links, support details, licences'; Source = 'Save-Portal'; Explain = @'
+WHAT IT IS FOR
+  One set of links for the whole team - the consoles of the hypervisor, the hardware, the
+  backup, the vendors' support sites - instead of a bookmark list per administrator.  A link
+  can carry its support details and its licences (95-Console-SharedLinks.ps1).
+THE FILE  settings\portals.json, written through Save-TeamFile like applications.json (N4).
+  A link: Id, Name, Url, Category, Vendor, Note, Support (Phone, Email, Portal, Account,
+  Contract, Ends, Hours, Note), Licences (Product, Model, Quantity, Ends, KeyKeptAt, Note),
+  Found, Changed, ChangedBy.
+NO SECRET IS KEPT
+  The file has no field for a password or a licence key, and the window has no box for one.
+  Get-PortalSecretProblem refuses, in every box, a text that looks like a licence key (four or
+  more groups of five letters or digits with dashes between them, a digit among them).
+  "KeyKeptAt" says where the key is kept - a password safe, the vendor's portal.
+ONLY A WEB ADDRESS IS KEPT OR OPENED
+  Test-PortalAddress: it starts with https:// or http://, is a well-formed address and has no
+  user name in it.  Save-Portal checks it, and Open-Portal checks it again at every press - the
+  file can be edited by hand, and what is handed to the browser must still be a web address.
+  Start-PortalBrowser hands the address to the default browser of the operator PC; the toolkit
+  itself makes no connection.
+SAVE-PORTAL  Get-PortalProblems names the first thing wrong (a name is needed, at most 60
+  characters and not in use; the address; an end date written year-month-day; a secret) and
+  nothing is written.  Otherwise the file is read, the one link added or replaced, the file
+  written, and the log says who added or changed which link.
+THE CONSOLE
+  A button per link, a column per category (Update-PortalTiles, Set-PortalTileLayout).  The
+  buttons are built anew only when the links shown change: a press on one ends in a repaint of
+  the console, and the button that was pressed must still be there.  Under the categories is
+  ONE table of every link, Support and licences (Get-PortalRecordRows): a row for the support
+  details of a link, a row for each of its licences, what ends first at the top - so a support
+  contract stands in one place.  Get-PortalEndStatus gives the word and the colour of an end
+  date (Expired, Ends soon within PortalLicenceWarnDays, Current, No end date).  The report has
+  the same table; its CSV adds the hours and the support portal ($script:PortalRecordColumns).
+'@ }
+
+    [pscustomobject]@{ Title = 'P2. Find-FleetPortals - the portals the servers host'; Source = 'Find-FleetPortals'; Explain = @'
+"Find portals..." sends nothing to a server - and nothing to a host unless the second tick of
+its window is set (THE TWO TICKS, below).  For the servers of the lists it reads what the Network check
+of the Networks console has saved (Get-NetworkParsed, topic N1) and offers addresses, each with
+a name, a category and what it was found from.
+  1. IIS sites     a link per site: its https binding where it has one, the host name of the
+                   binding where it has one, else the server's name.  A site named in NotSites
+                   of data\portal-catalogue.psd1 is left out.  An application under a site that
+                   the catalogue knows (/CertSrv, /RDWeb ...) is a link of its own.
+  2. HTTP.sys      the addresses HTTP.sys answers for another program than the web server.
+                   The addresses of Windows itself (NotPortals: remote management, device
+                   discovery ...) and the loopback ones are left out.
+  3. Listeners     a program that listens on TCP for the network, not Windows itself, and is
+                   either known to the catalogue by its program or its service, or listens on
+                   a port whose role is Web (data\network-roles.psd1).
+Get-PortalKnown looks a find up in the catalogue: the name, the category, the vendor, and
+where the catalogue says so the scheme, the port and the path of the address.
+Add-PortalCandidate keeps one offer per address and marks it:
+  Sure   an IIS site, or a product the catalogue knows - ticked when it is offered
+  Saved  the address is a link already - not offered again
+THE HOSTS IN NO LIST  Find-NetworkPortals offers the consoles of what is no server of the
+lists - an appliance, a Linux server, a management card.  The hosts are those of the Hosts not
+in a list view (Get-HostCandidates, topic N6): what the readings saw, and what Find hosts read
+from the directory and DNS in this window.  Get-PortalAppliance looks a host up in the
+Appliances lines of the catalogue:
+  SeenPort   a port a listed server was seen to call the host on (the egress rows of the
+             model, Dir 'out'): the port of a console - 5480, 8834 ...  Offered ticked.
+  Host       the short name of the host.  Offered ticked when the port of that console was
+             seen as well; by its name alone it is offered unticked (-NotSure), and not at all
+             for a disabled account, or one that has not logged on for StaleDays and did
+             not answer Find hosts.
+A web port a listed server was seen to call (Get-NetworkService: role Web) is offered unticked,
+as "Web address, port N" - unless that port of the host has an offer already.  A workstation
+is never offered.  Without the second tick nothing is sent to a host, so what a host IS, is not known
+for certain: that is why a name alone is never ticked.  Found starts with "host in no list:".
+Get-PortalOffers puts both together, one offer per address.  Find-NetworkHosts ends by saying
+in the log how many of the hosts it found can be a portal.  The one thing asked: the DNS of
+this computer, for the name of an address no view of the Networks tab has asked about yet
+(Update-HostAddressNames, topic N6) - a link is offered under a name where there is one.
+The window (New-PortalFinderForm) lists the offers and says beside its heading what the hosts
+in no list rest on (Get-HostDiscoveryText); OK hands the ticked ones to Add-FoundPortals,
+which saves them in one write and logs who added them.
+A portal nothing here knows - a vendor's site - is added by hand.
+THE TWO TICKS of the window find more.  Both are unset when it opens, and it opens whatever
+is offered so far (Show-PortalFinder).  Update-PortalFinderOffers acts on either, and makes
+the list again.
+THE FIRST  "Look for hosts in no list first": Find-NetworkHosts (topic N6) without its online
+check - the directory and DNS, nothing is sent to a host.  It is done once in a window and the
+tick stays set: what was found is known to the Networks tab as well.  Pages read before are
+asked for again where the second tick is set, because more hosts are known then.
+THE SECOND  "Ask the hosts in no list for the title of their web page" - the one step of this
+tab that sends something to a host (Update-PortalPages -> Read-HostPages):
+  who     Get-PortalPageHosts: the hosts of the view but a workstation and one most likely gone
+          (Test-PortalHostGone), 500 at most, each at an address INSIDE - what the readings
+          saw, what Find hosts asked, else the first address of DNS in a private range or a
+          subnet of the fleet.  A public address is never asked.
+  ports   Get-PortalPagePorts: PagePorts of the catalogue.  First a connection to each port, a
+          batch at a time, closed as soon as it is open (the online check of N6 does the same).
+  page    Read-HostPage: to an open port "GET /" with Host, User-Agent (the name of the tool),
+          Accept-Encoding: identity and Connection: close - no logon, no cookie.  Over TLS the
+          certificate is not looked at: an appliance signs its own, and nothing secret is sent.
+          It reads until the title is in - 64 KB and three seconds at most.  A port that
+          answers over TLS and sends no page in time is Status 0: a console that wakes slowly.
+  on      Get-HostPage: the usual way of the port first (TLS, but for 80, 8080 and the http
+          lines of the catalogue), then the other.  A redirect is followed three times at most
+          and only on THIS host - its address, its name, a name with the same first label; the
+          connection always goes to the address that was asked.  A name in an answer is never
+          looked up.
+  title   ConvertTo-HostPageTitle: text from outside - entities read, tags and control or
+          direction characters out, one line, 40 characters.
+  many    The pages of eight hosts are read at a time: each host by a worker of its own - a
+          second PowerShell in this process that is given the page functions as text and
+          nothing else (Get-HostPageWorker) - and a host is never asked two things at once.
+          90 seconds in all; what was not asked is said (Cut).
+Find-NetworkPortals -Pages names a page by its own title: ticked when Get-PortalTitleKnown
+finds a word of it in PageTitles, or the port is the port of a console the catalogue knows for
+the host; a title in NotTitles (an error, an empty web server) is no offer, and that port is
+not offered from the readings either.  Nothing of the answers outlives the window.
+'@ }
+
+    [pscustomobject]@{ Title = 'P3. Remote Desktop - a session to a server, as the account the toolkit has'; Source = 'Connect-RemoteDesktop'; Explain = @'
+THE VIEW  "Remote Desktop" in the tree of the Shared Links tab (96-SharedLinks-RemoteDesktop.ps1):
+  Get-RemoteDesktopRows makes a line per server of the group files - the account it is asked
+  with (Get-ServerAccount, topic B6), what a click does with the logon
+  (Get-RemoteDesktopPlan), whether the last network reading saw port 3389 listen, when a
+  session was last started here.  Nothing is asked of a server or of the credential store.
+A CLICK  Connect-RemoteDesktop.  The name is checked first (Test-RemoteDesktopName: letters,
+  digits, dots, dashes, underscores) - it is the only thing the program is given, so it must
+  not be readable as a switch.  Then, by the plan:
+  windows   the current login: mstsc.exe /v:<server>, nothing else.  Windows signs on or asks.
+  ask       the password of the account is not in this window: Get-PatcherCredential asks for
+            it (not while another action runs).  No password, no session.
+  hand      the logon is handed to Windows for this start - below.
+  refused   the account was refused in this window (THE FIRST LOGON, topic B6): nothing is
+            handed over.
+WHY THE CREDENTIAL STORE  mstsc.exe takes a logon from one place: the credential store of
+  Windows, under the name TERMSRV/<server>.  cmdkey.exe would put it there, but takes the
+  password on its command line - process auditing would record it - and keeps it on disk.  So
+  the toolkit calls Windows itself (advapi32: CredWriteW), with:
+    kind      a generic logon - the kind the program reads for a name given with /v:
+    kept      for this Windows session only (CRED_PERSIST_SESSION): not on disk
+    comment   the name of the tool and the number of this window - how it knows its own again
+  The password goes from the SecureString to memory the call reads, and that memory is wiped
+  (Set-RemoteDesktopLogon).  Get-RemoteDesktopStore makes the four calls as a type in memory -
+  no compiler runs, no file is written; where that cannot be done, sessions start without a
+  logon handed over and Windows asks.
+WHAT IS LEFT ALONE  Get-RemoteDesktopLogon reads what the store has for the server first, the
+  password never: a logon somebody saved himself - by the program's "remember me", by cmdkey -
+  is 'other': it is not overwritten, and Windows uses it.  Remove-RemoteDesktopLogon deletes
+  only what carries this window's own comment, and looks at the generic kind alone
+  (-OwnOnly): a logon of the domain kind saved for the same server does not stand in the way.
+TAKING IT BACK  Invoke-RemoteDesktopSweep, from a timer of the window (Start-RemoteDesktopWatch):
+  when the program has gone (ten seconds at least after the start), after HoldSeconds (30), and
+  for every logon at once when the window closes.  The program reads the logon when it
+  connects - seconds after the start.  Until it is taken back, a program of the same Windows
+  user can read it: the manual says so.
+THE LOG  "REMOTE DESKTOP to <server> started by <who> as <account> (<why that account>)", with
+  "handed to Windows for this start" or "Windows asks" and the reason, and a line when the
+  logon is taken back.
+'@ }
+
+    # =================================================================  PART F - GUI AND FAULT FINDING
     [pscustomobject]@{ Title = 'F1. The GUI shell - Show-ToolkitGui'; Source = 'Show-ToolkitGui'; Explain = @'
 Plain Windows Forms, no designer, no XAML.  The window is a SplitContainer: the console tabs
 on top, the shared log box and status bar underneath.  Each console file adds its own tab
 through the same helpers (New-PatchingConsole, New-SoftwareConsole, New-HealthConsole,
-New-SecurityConsole, New-CommandsConsole, New-CodeTourTab, New-SettingsConsole, New-AboutConsole):
+New-SecurityConsole, New-NetworksConsole, New-SharedLinksConsole, New-CommandsConsole, New-CodeTourTab,
+New-SettingsConsole, New-AboutConsole):
    Register-ConsoleTab   a TabPage whose header is painted in the console colour (owner-drawn
                          TabControl - the DrawItem handler in this function)
    New-ConsoleBanner     the coloured banner with title and subtitle
@@ -1870,6 +2730,14 @@ New-SecurityConsole, New-CommandsConsole, New-CodeTourTab, New-SettingsConsole, 
    New-ConsoleGrid       a ListView with the given columns (tick boxes unless -NoCheckBoxes)
    Set-GridRows          rows in, cells out: cell text = the property named like the column,
                          row colour from a script block, tooltip from a property, ticks kept
+   Set-GridSort          a click on a column heading: the rows by that column, the same heading
+                         again the other way round, a third time the order they were built in.
+                         Get-GridSortKey makes the text sortable (9 before 10, 12.5.0 before
+                         12.10.0); the rows themselves are handed back (Invoke-GridSort), so
+                         ticks, colours and tool tips stay with them, and the next Set-GridRows
+                         comes back in the same order.  While rows are handed back
+                         $script:GridSorting is set: a ListView raises ItemChecked for every row
+                         it is given, and the handlers return at once
    Show-DetailsWindow    the scrollable text window every double-click opens
 Controls are kept in $script:Gui so the helper functions - and the event handlers - can reach
 them.  A handler runs long after the function that built the control has returned, in whatever
@@ -1881,8 +2749,22 @@ Every button goes through Invoke-GuiAction: disable the state-changing buttons -
 catch errors into the log -> repaint -> re-enable.  Invoke-ConsoleRefresh runs the refresher
 of the console on screen (Register-ConsoleRefresher); the others are marked stale and repaint
 when their tab is opened, so a click stays quick with hundreds of servers; while a console
-repaints, the status bar says so and the pointer waits (Show-RepaintNotice).  A crash in a
+repaints, the status bar says so and the pointer waits (Show-RepaintNotice).  Where a repaint
+has seconds of work per server ahead of it - the Security console working out the check rows
+of three or more audited servers (Update-SecurityGrids) - Invoke-WithLoadingBox does that work
+behind a box that counts the servers off, and fills the pages before the box closes.  A crash in a
 button never kills the window; it shows up as [ERROR] with the line that failed.
+NO REPAINT WHERE NOTHING CHANGED  A button whose action changes nothing a console shows - a
+report written, a folder opened - is tagged -NoRepaint, and an action whose window was closed
+with Cancel says so for that run (Set-RepaintSkipped): no repaint follows.
+WHAT A REPAINT WORKS OUT AGAIN  The check rows worked out for a server are kept
+(Get-CheckRows, Get-SecurityRows) until something they were made from changes.  A collector
+that stored new results, or saved results taken from disk, forget the rows of those servers
+(Clear-CheckRowCache -Servers).  A file edited by hand forgets the rows of the console it
+feeds: an SOE standard the Health rows, the profile, the tailoring or the record of a
+discovery the Security console's (Clear-CheckRowCache -Console; Test-ToolFilesChanged says
+which).  A data file that reads differently, the update ratings and a group file forget
+everything.
 READ-ONLY buttons (every Health and Security button, status checks, reports, tick/untick)
 are tagged -ReadOnly and stay enabled during an install: the install's wait loop pumps the
 message queue (DoEvents), the click arrives in the middle of it, and Invoke-GuiAction runs
@@ -1927,8 +2809,11 @@ another finding; the Server, Group, Checked and Worst cells keep the row's colou
 GRID SHOWS "FAILED" / A GREY ROW FOR A SERVER (any console)
   1. Tick it, press "Test WinRM port (ticked)" (O/S Patching tab).  No answer -> network/firewall/
      service: on the server:  winrm quickconfig ; Get-Service WinRM
-  2. Answers but status fails with Access is denied -> "Set credentials" (admin account).
+  2. Answers but status fails with Access is denied -> the prompt offers an account for it
+     (an administrator's), or assign one in "Accounts...".  "not asked - ... was refused":
+     that account's first logon was refused - enter its password again (Accounts...).
   3. Kerberos errors -> use the FQDN in the group file.  Never set TrustedHosts=*.
+     A server of another forest: the tool asks for an account of its own domain (B6).
   4. Hover the grey row: the tooltip is the error.  Full text in the log.
 
 A SERVER 2019 BOX SHOWS "READY" FOR A SERVER 2022 PATCH
@@ -1981,8 +2866,8 @@ HEALTH / SECURITY: "COLLECTOR NOT AVAILABLE: Settings (...)"
   Press the tab's Check / Audit button for that server; look for [ERROR] lines in the log.
 
 SECURITY: MANY AMBER ROWS SAYING "WAS NOT COLLECTED (auditpol returned no rows ...)"
-  auditpol and secedit need an administrator on the server.  Set credentials with an admin
-  account and audit again.  The Settings keys (SMB, TLS, UAC ...) are mostly readable anyway.
+  auditpol and secedit need an administrator on the server.  Assign an administrator's account
+  ("Accounts...") and audit again.  The Settings keys (SMB, TLS, UAC ...) are mostly readable anyway.
 
 SECURITY: EVERYTHING IS GREY
   The profile's classification may be set to a level where those controls do not apply, or
@@ -2043,9 +2928,9 @@ I WANT TO RUN A STEP BY HAND
     [pscustomobject]@{ Title = 'F4. How to extend the tool'; Source = ''; Explain = @'
 ADDING THINGS
   A benign stopped service / task code / ignored product -> data\benign-services.psd1
-  An agent every server should run                       -> data\soe-agents.psd1
+  An agent to look for on the servers                    -> data\soe-agents.psd1
   A third-party product to track                         -> data\known-apps.psd1
-  A new month's cumulative update or SQL / Exchange build -> data\product-patches.psd1
+  A new month's cumulative update                        -> data\product-patches.psd1
   An expected security setting (any collector key)       -> data\security-settings.psd1
   A new fact about a server                              -> one Add-S line in RemoteSettingsScript
   A logic check                                          -> New-Check in 30- or 40-Console-*.ps1
@@ -2203,9 +3088,25 @@ server's own console would show it - and nothing but a string travels back.
   CommandTimeoutSec   the job is stopped after this (per wave of MaxParallel servers)
   CommandMaxOutputKB  each answer is cut at this size (Truncated = $true, the pane says so)
   Result              ok / N error(s) / FAILED: <message>, plus ", exit code N" from a tool
--Record (only for a command that may change the server): a line in C:\PatchStaging\change-log.txt
+-Record (only for a command that may change the server): a line in C:\WinRMToolkit\change-log.txt
 and Application event 930 BEFORE it runs ("starting") and AFTER ("finished: <result>") - so even
 a command that cuts the connection (Restart-Service WinRM) leaves its start on record.
+-Before: the text that defines the toolkit's own commands a command names (Get-CommandOwnText),
+dot-sourced on the server ahead of the command.  There is one: Remove-OldToolkitFolder
+($CommandOwn; Get-CommandRisk says "may change").  Its body is $RemoteOldFolderScript with the
+two folders of lib\01-Config.ps1 written in - RemoteStagingBefore (C:\PatchStaging, what the
+versions before 2.5 kept on a server) and RemoteStaging - and RemoteStagingScript, so the new
+folder is made and locked as for any staged file.  It takes no argument.  On the server it
+  refuses   while the old folder is in use (a \WinRMToolkit\ task that starts from it and runs
+            or has not run; a program whose command line names it, other than one under its
+            tasks\); the folder in use now, one around it or inside it; a link in its place;
+            a folder of Windows (the Windows folder and the program folders with all that is in
+            them, the folders of program data and of the profiles), or one that holds any
+  moves     change-log.txt (its lines in front of the new file's, never twice), the run-,
+            result- and task- files and *.log of the root, software\ and tasks\<task>\
+  deletes   the old folder with the rest - never through a link: with one inside, the records
+            are moved and the folder stays ("Left in part")
+and answers Removed / Nothing to do / Left in part; the new change-log.txt gets a line.
 Run it on THIS machine:
    & $RemoteCommandScript 'Get-Service WinRM' $false 'me' '' 'C:\Temp\x' 256 250
 '@ }
@@ -2419,7 +3320,8 @@ FIVE RULES
     state\migration\<time>\replaced\<its path under this folder>  (Get-MigrationKeptPath)
   * what came is read AGAIN by this version (Invoke-MigrationRerun) - nothing the previous version
     had worked out about it is taken over
-  * NO SERVER is called - what needs one is listed (Get-MigrationTodo), never started
+  * ONE STEP goes to the servers, after a Yes and a change record (THE SERVERS below); nothing
+    else calls a server - what else needs one is listed (Get-MigrationTodo), never started
 THE FOLDER  Get-MigrationSource: Ok / Reason, Version, Findings.  Refused: this copy's own folder, one
   inside or around it, no launcher with its lib\01-Config.ps1, a copy for a server (spoke.json), a
   newer version - and a version that cannot be read from the text of lib\01-Config.ps1, or is no
@@ -2440,6 +3342,9 @@ THE COMPARISON  Get-MigrationPlan: one step per kind of data, each a list of ite
                                           cannot be read as JSON
     Soe       Get-MigrationSoeItems       soe\*.json, the same
     Settings  Get-MigrationSettingsItems  Kind 'settings' (Get-MigrationSettingsPlan), software-shown.json,
+                                          applications.json, portals.json and tasks.json (the team's files
+                                          of the Networks and Shared Links tabs and of Task Scheduler; no
+                                          tick for one that is not JSON),
                                           Kind 'runs': the install runs still noted as open
     Results   Get-MigrationResultsItems   check by check: is a result there newer than the one here
                                           (Get-MigrationResultsNewer)
@@ -2478,18 +3383,150 @@ AGAIN BY THIS VERSION  Invoke-MigrationRerun: rows of Result, Area, Item, Detail
     tailoring    Read, No such check, No such scope, Review due
     SOE          Read, Read in part (an item of a type this version does not know), Not read
     settings     Applied, Not taken, Weaker, Worth knowing
-THE REPORT  New-MigrationReportHtml: Left for the administrator, Read again by this version, Brought
-  across, Not ticked: as it is here.  Save-MigrationReport writes reports\Migration-<time>.html.
+THE SERVERS  Invoke-MigrationServerFolder, from Complete-MigrationInWindow once the lists are read
+  again.  Get-MigrationServerFolder holds RemoteStaging of the previous lib\01-Config.ps1 (its
+  text) against this copy's: where the previous one is RemoteStagingBefore and this copy keeps
+  another folder, one question (both folders, the servers counted by list), Request-ChangeRecord
+  ("Command (may change)"), the pre-action confirmations when CommandAskSafety is on, then
+  Invoke-ServerCommand 'Remove-OldToolkitFolder' on every server of the lists (topic F8): a row
+  for each server in change-log.csv, every answer on the Commands tab (Show-CommandRun).
+  Get-MigrationFolderOutcome reads one answer - Removed, No old folder, In use, Not done, Left in
+  part, Failed, No answer in time, No answer, Not called; Get-MigrationFolderRows makes one row
+  for each outcome, a count and the first twelve names, for the report.  Not run, or not done on
+  a server: a line of Left for the administrator.
+THE REPORT  New-MigrationReportHtml: Left for the administrator, The previous folder on the
+  servers by outcome (when that step ran), Read again by this version, Brought across, Not
+  ticked: as it is here.  Save-MigrationReport writes reports\Migration-<time>.html.
 THE WINDOW  New-MigrationWindow: $Gui['Migration'] holds Source, Steps, Index (one past the last step
   is the summary) and Run.  Show-MigrationStep paints the step, Save-MigrationTicks keeps its ticks
   on the items, a double-click opens the row in full (Show-MigrationItemDetails: the settings that
   change, the fields of a package that differ - Get-MigrationItemDetails), Start-MigrationCopy asks
   once and locks the window until the copy has ended;
-  Complete-MigrationInWindow reads lists, libraries and results again (Initialize-ToolkitData) and
-  opens the report.
+  Complete-MigrationInWindow reads lists, libraries and results again (Initialize-ToolkitData),
+  runs the step for the servers and opens the report.
 Try it (it only reads):  $s = Get-MigrationSource -Path 'C:\airgap-winrm-toolkit v2.3'
         $p = Get-MigrationPlan -Source $s ; $p[0].Items | Format-Table Compared, Item, 'What differs'
         (Get-MigrationSummary -Steps $p).Room
+'@ }
+
+    [pscustomobject]@{ Title = 'F12. Task Scheduler - a script of the toolkit as a scheduled task'; Source = 'Invoke-TaskDeploy'; Explain = @'
+lib\81-Commands-Tasks.ps1 is the "Task Scheduler..." button of the Commands tab
+(Show-TaskSchedulerWindow).  A script of the toolkit's tasks\ folder goes to the servers ticked in
+that window as a scheduled task that runs as SYSTEM: from the moment it is deployed, and after every
+start of the server.  No account and no password is involved.  $TaskCatalogue lists the tasks; one
+ships:
+  Windows events to syslog   tasks\Send-EventsToSyslog.ps1
+ON THE SERVER  (RemoteTaskDeployScript)
+  <staging>\tasks\<task>\    the script, config.json, deployed.txt (what was put there, by whom,
+                             under which change, the SHA256 of each part), and the script's own
+                             state.json and sender.log.  The staging folder lets in SYSTEM and
+                             administrators only (RemoteStagingScript)
+  \WinRMToolkitTasks\<task>  the task.  A folder of its own: a running task under \WinRMToolkit\
+                             is an install or a software run to the status check
+  The task starts powershell.exe with
+     -Command "& ([scriptblock]::Create([System.IO.File]::ReadAllText('<script>'))) -ConfigPath '<config>'"
+  - the TEXT of the file, as the install tasks do, so an execution policy that refuses unsigned
+  script files does not stand in its way.  Two triggers: at start-up, and again every five minutes
+  (MultipleInstances IgnoreNew: a second copy is never started), so a script that has ended is
+  started again.  The files are written, read back and their SHA256 held against what was sent;
+  then the task is started and the block waits for the script's first state.json -
+  "deployed and running; sending by tcp".
+THE FOUR BLOCKS THAT RUN ON A SERVER
+  RemoteTaskCheckScript    read-only: the task, the SHA256 of the script, of config.json and of
+                           what the task starts, deployed.txt, state.json, the last warnings of
+                           sender.log.  Lines, not objects (collector 'Tasks')
+  RemoteTaskDeployScript   a change (collector 'TaskChange')
+  RemoteTaskControlScript  a change: start, stop (stopped AND disabled - left enabled, the
+                           five-minute trigger would start it again), remove
+  RemoteTaskProbeScript    read-only: the script itself, from its text, in a mode that writes
+                           nothing - Estimate or TestConnection (collectors 'TaskEstimate' and
+                           'TaskTest')
+WHERE A SERVER STANDS  Get-TaskServerVerdict, from the answer to the check.  The first of these
+  that is true decides: no answer; not read (the answer came without the full rights of an
+  administrator); not deployed; changed on the server (a SHA256 is not the one deployed.txt
+  records, or the task no longer runs as SYSTEM); stopped; not running; not sending (state.json
+  older than three minutes); not connected; UDP fallback; outdated (the script is not this
+  toolkit's); settings differ (config.json is not what Get-TaskConfigJson makes of the settings
+  now - the same settings always make the same text, so its SHA256 is the comparison); a log not
+  read; in place.
+BEFORE A DEPLOYMENT  Invoke-TaskDeploy (below), in this order:
+  1  a syslog server is named and a category is ticked
+  2  Get-TaskScript: the script is there, is valid PowerShell, and Find-TaskRestartCommands finds
+     nothing - a command named Restart-Computer, Stop-Computer, shutdown ..., the same word
+     anywhere in the code outside a comment, or a call of Windows that restarts (Win32Shutdown,
+     ExitWindowsEx, .Reboot); and its signature is not HashMismatch.  It is parsed, never run
+  3  Get-ServerStatus: a server that does not answer is left out
+  4  Trellix Solidcore enforcing, or not read (Get-SolidcoreInfo): those servers are named and
+     need their own Yes.  The toolkit never changes the Solidcore mode
+  5  Invoke-TaskProbe -Mode TestConnection (not for udp): the servers it fails on are named and
+     need their own Yes
+  6  Request-ChangeRecord (action "Scheduled task"), the Yes/No naming the servers, and the
+     pre-action confirmations when CommandAskSafety is on
+  Then Invoke-TaskChange: Invoke-Collector -NoStop (only the time limit ends it; a server it ended
+  on reads "the change MAY HAVE BEEN MADE"), a change-log row per server, and on the server
+  Application event 950 and change-log.txt.  Invoke-TaskCheck follows by itself.
+THE WINDOW  New-TaskSchedulerForm: the tasks, the group files with how many of their servers stand
+  where (Get-TaskGroupRows), and the servers of the group file that is selected
+  (Update-TaskSchedulerServers), each with a tick box and with where the task stands on it - 3
+  servers or 300, never a list of them all.  The buttons act on the servers ticked in the window:
+  the ticks of the Commands tab do not count, and Set-TaskSchedulerGroup clears them when another
+  group file is selected, so what is ticked is always in view.  The upper bar is in the order of
+  the work - Settings..., what asks, Deploy and start, Start, Stop, Remove - and
+  Update-TaskSchedulerButtons lets a button wait until a press makes sense: the connection test
+  and the deployment need a syslog server, and Start, Stop and Remove a ticked server they apply
+  to by its last check (Get-TaskActionServers).  A waiting button is pale (Set-ButtonFace
+  -PaleWhenOff).  Invoke-TaskSchedulerAction sends Start, Stop and Remove only to the servers they
+  apply to and says how many were passed over.  A double-click on a server opens its page
+  (Get-TaskServerPageHtml); the report names every server (Export-TaskReport); a server's page on
+  the Health tab has the same sections (Get-TaskDetailSections).  The three give a server the same
+  state: each holds its answer against Get-TaskDeployShas, the script and the settings of now.
+THE SETTINGS  settings\tasks.json through Read-TeamFile and Save-TeamFile (topic N4): where to send,
+  the format of a message, its limits, the ticked categories.  Get-TaskSettings lays them over
+  $TaskSettingsDefaults.  New-TaskSettingsForm has a frame for each - SYSLOG SERVER, MESSAGE
+  FORMAT, LIMITS, EVENTS TO SEND - and two pages of its own (Show-TaskGuide): Format guide
+  (Get-TaskFormatGuideHtml: the headers, the five forms, which form which SIEM product reads, and
+  one event in each form - Get-TaskFormatExamples holds those lines as the script writes them) and
+  Category guide (Get-TaskCategoryGuideHtml: where the categories come from, what ASD defaults
+  ticks, the controls of the ASD ISM that name such events, every category).
+WHAT IS SENT  data\syslog-events.psd1: categories of event queries (Log, Select, Suppress), 28 of
+  them the queries of the Windows Event Forwarding subscriptions ASD publishes with its guidance
+  "Windows event logging and forwarding" - a publication of its own, not the ISM.  The same file
+  holds where ASD publishes the two (Guidance, Repository) and Controls: the controls of the ASD
+  ISM whose text names a kind of event a category selects.  Get-SyslogReferences reads them and
+  takes each control's text from the catalogue of the Security console (Get-IsmCatalogue).
+  Get-SyslogLogEntries joins the ticked ones into ONE query list per event log
+  (ConvertTo-SyslogQueryList: each query its own <Query>, so its Suppress leaves out events of its
+  own Select only).  The Event Log service works the query out: the script never reads an event
+  that no category selects.
+THE SCRIPT  tasks\Send-EventsToSyslog.ps1 - Windows PowerShell 5.1 and the .NET Framework only.
+  Start-SenderRun       one copy only (a mutex), then a pass over the logs every five seconds
+  Invoke-SenderPass     per log: the records after the last one dealt with (state.json).  The
+                        Windows log is the buffer: while no connection can be made, nothing moves
+                        on.  Records gone before they were read are a gap, counted; events older
+                        than 24 hours are counted and not sent.  A log never read gets its place
+                        before the first connection is tried (Set-SenderFirstPlace).  After a
+                        write that failed the place stands before the last write that went
+                        through: those lines go again with the rest
+  Format-SenderLines    the syslog header (RFC 5424 or RFC 3164) and the event in the form the
+                        settings name (Body): json, keyvalue (name=value), snare (the line of a
+                        Snare agent: MSWinEventLog and fourteen values, a tab before each), xml (the
+                        event's XML, for Splunk's Windows add-on) or cef (for Cortex XSIAM and other
+                        readers of CEF).  A line over the limit (8,000 bytes; by UDP UdpMaxBytes,
+                        4,000 unless the settings say otherwise) loses its description, then its
+                        longest values (Get-SenderShortLine, Get-SenderShortXml)
+  Get-SenderAccountName the account of a Snare line: the name Windows gives for the SID of the
+                        event, asked once for each SID and kept for an hour; a slow answer stops
+                        the asking for a minute
+  Open-SenderLink       tcp, tls (TLS 1.2; the certificate valid for the name, or the one whose
+                        SHA256 is pinned) or udp; with UdpFallback three failed connections switch
+                        to UDP until a later try gets through
+  Send-SenderHeartbeat  a line of its own every ten minutes, with its counts
+  The modes Estimate and TestConnection write nothing: they are what the two read-only buttons run.
+SEC-LOG-01 (Security console) takes the task as evidence (Get-TaskForwardingEvidence): in place,
+  connected by tcp or tls and reading the Security log = pass; sent by UDP = amber.
+Try it (it only reads):
+        Get-TaskScript -Task (Get-TaskCatalogue)[0] | Format-List Version, Signature, Problems
+        Get-TaskConfigJson -Settings (Get-TaskSettings)
 '@ }
 )
 
@@ -2574,7 +3611,7 @@ function Get-DataFileText {
 # ---------------------------------------------------------------------
 #  The Code Tour as HTML: one page per topic (Get-CodeTourHtml) and the whole tour in one file (Export-CodeTourHtml)
 # ---------------------------------------------------------------------
-$script:CodeTourParts = [ordered]@{ A = 'Start here'; B = 'O/S Patching console'; S = 'Software console and change records'; C = 'The check engine'; D = 'Health console'; E = 'Security console'; F = 'GUI and fault finding' }
+$script:CodeTourParts = [ordered]@{ A = 'Start here'; B = 'O/S Patching console'; S = 'Software console and change records'; C = 'The check engine'; D = 'Health console'; E = 'Security console'; N = 'Networks console'; P = 'Shared Links console'; F = 'GUI and fault finding' }
 
 function Get-CodeTourPart {
     # 'B' for 'B12. ...' - the part a topic belongs to.

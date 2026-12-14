@@ -39,6 +39,8 @@ security/*.json
 # what the Settings tab saved: your products, change system and rules
 settings/*.json
 settings/*.part
+# each administrator's list of accounts (names only - never a password)
+settings/accounts/
 
 # Development only (the IDE): the build and test scripts are not part of the published tool
 Build-*.ps1

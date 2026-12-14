@@ -3,13 +3,15 @@
 #  Airgap WinRM Toolkit  -  Copyright Fusetech
 #  SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # ---------------------------------------------------------------------
-#  Three calls: Get-WebText (a page, as text), Invoke-WebPost (a form
-#  post, as text) and Invoke-FileDownload (a file, streamed to disk with
-#  progress, a size check and a stop button).  TLS 1.2, the system proxy
-#  with the logged-on user's credentials, one user agent, every request
-#  written to the log as a CMD line.  A page read that fails for a moment
-#  (no answer in time, a dropped connection, HTTP 5xx) is tried again as
-#  often as a download is; no name or no route fails at once.  Nothing is
+#  Four calls: Get-WebText (a page, as text), Get-WebHead (the size and
+#  date a link serves), Invoke-WebPost (a form post, as text) and
+#  Invoke-FileDownload (a file, streamed to disk with progress, a size
+#  check and a stop button).  TLS 1.2, the system proxy with the
+#  logged-on user's credentials, one user agent, every request written
+#  to the log as a CMD line.  A page read that fails for a moment (no
+#  answer in time, a dropped connection, HTTP 408, 429, 500, 502, 503 or
+#  504) is tried again as often as a download is; no name or no route
+#  fails at once.  Nothing is
 #  ever executed from what comes back; lib\06-Library.ps1 verifies every
 #  file before it is kept.
 # =====================================================================
@@ -41,8 +43,8 @@ function New-WebRequest {
 
 function Test-WebTransient {
     # A failure worth another try: the server or the line hiccuped (no answer in time, a dropped connection, HTTP 408,
-    # 429 or 5xx).  No name, no route, no trust or a proxy that wants a password is not: the same answer would come
-    # back, and a PC without internet must fail fast.
+    # 429, 500, 502, 503 or 504).  No name, no route, no trust or a proxy that wants a password is not: the same
+    # answer would come back, and a PC without internet must fail fast.
     param($Exception)
     if ([string]$Exception.Status -in 'Timeout', 'ReceiveFailure', 'ConnectionClosed', 'KeepAliveFailure', 'SendFailure', 'PipelineFailure') { return $true }
     try { if ($Exception.Response) { if ([int]$Exception.Response.StatusCode -in 408, 429, 500, 502, 503, 504) { return $true } } } catch { }
@@ -64,11 +66,13 @@ function Wait-WebRetry {
 
 function Get-WebText {
     # A page as text.  A transient failure (Test-WebTransient) is tried again; then it throws with a one-line reason.
-    param([Parameter(Mandatory = $true)][string]$Url, [int]$TimeoutSec = 120, [int]$MaxBytes = 20MB)
+    # -Accept: the form the answer is asked for in (a source that serves the same address as XML or as JSON).
+    param([Parameter(Mandatory = $true)][string]$Url, [int]$TimeoutSec = 120, [int]$MaxBytes = 20MB, [string]$Accept = '')
     $tries = Get-WebTries
     for ($attempt = 1; ; $attempt++) {
         Write-PatchLog ("GET {0}" -f $Url) 'CMD'
         $req = New-WebRequest -Url $Url -TimeoutSec $TimeoutSec
+        if ($Accept) { $req.Accept = $Accept }
         $resp = $null
         try {
             $resp = $req.GetResponse()

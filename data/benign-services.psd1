@@ -3,7 +3,8 @@
     #  benign-services.psd1  -  Windows services whose start type is
     #  Automatic but which are normally STOPPED on a healthy server
     #  (trigger-start, delayed-start that exit when idle, updaters).
-    #  The "Automatic services not running" check ignores these.
+    #  The check "Automatic services are running" (H-SVC-01) does not
+    #  count these.
     #  Add your own (one name per line, the short service name).
     # =================================================================
     Services = @(

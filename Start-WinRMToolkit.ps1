@@ -1,13 +1,15 @@
 ﻿# =====================================================================
 #  Start-WinRMToolkit.ps1  -  THE ENTRY POINT  (PowerShell 5.1, WinForms)
 # ---------------------------------------------------------------------
-#  Airgap WinRM Toolkit: five consoles over one WinRM engine.
+#  Airgap WinRM Toolkit: seven consoles over one WinRM engine.
 #    O/S Patching - patch status and installs (Windows + .NET updates), reboots, roles, software currency
 #    Software     - third-party software: stage, install / update (reboot suppressed), remove
 #    Health       - services, tasks, failed logons, dormant software, SOE standards
 #    Security     - ISM audit with a security profile, tailoring and traffic lights
-#  plus the Commands tab (one command on the ticked servers, with a cheat sheet), the Code Tour,
-#  Settings (confirmations, change records, log, thresholds) and About tabs.
+#    Networks     - subnets, routes, listening ports, connections, firewall rules, applications
+#    Shared Links - the team's links to web consoles, with support details and licences (no server is called)
+#    Commands     - one command on the ticked servers, with a cheat sheet
+#  plus the Code Tour, Settings (confirmations, change records, log, thresholds) and About tabs.
 #
 #  HOW TO RUN  (from this file - .ps1 execution must be allowed on the PC)
 #    A) Normal:   right-click this file -> "Run with PowerShell", or
@@ -17,7 +19,7 @@
 #    B) Functions only, no window (fault finding):  $NoGui = $true; . .\Start-WinRMToolkit.ps1
 #    C) On a server the hub cannot reach over WinRM (lib\14-State.ps1):
 #         -SelfCheck [-ResultsFolder <folder>] [-Only Status,Health]   no window: every collector runs on this
-#               computer and ONE results file, <computer>.xml, is written for the hub (exit code 0 = all answered)
+#               computer and ONE results file, <full name>.xml, is written for the hub (exit code 0 = all answered)
 #         -Spoke [-HubFolder <folder>] [-ResultsFolder <folder>]       the window, working on this computer only,
 #               with the hub's patches\ and software\ and its results file where the hub reads it (asked at start)
 #       The hub writes such a copy, ready to carry: "Copy for a server" on its O/S Patching toolbar
@@ -35,7 +37,7 @@
 param(
     [switch]$SelfCheck,            # no window: the self-check of this computer, one results file (14-State.ps1)
     [switch]$Spoke,                # the window on a server the hub cannot reach: this computer only, the hub's folders
-    [string]$HubFolder = '',       # -Spoke: the hub's toolkit folder (a share or a copy, holding patches\ and software\); asked for when empty
+    [string]$HubFolder = '',       # -Spoke: the hub's toolkit folder (a share or a copy, holding patches\ and software\); offered as the answer in the dialog of every spoke start
     [string]$ResultsFolder = '',   # -SelfCheck / -Spoke: where the results file goes (the hub's state\servers share); empty = state\servers here
     [string[]]$Only = @()          # -SelfCheck: only these collectors (a quick trial: -Only Status)
 )
@@ -45,11 +47,10 @@ param(
 # ---------------------------------------------------------------------
 #  Version 1 review (as Start-OfflinePatcher.ps1, see CODE-REVIEW.md): R-25, R-27, R-29, R-30, R-33.
 #  Version 2: renamed; loads the new building blocks (09, 10, 20, 30, 40).  2026-10-19: the
-#  old-name shim was removed.  2026-10-21: the all-in-one text and its paste mode were retired
-#  (requirement dropped); the tool runs from its files only.  Later the same day: 12-Settings, the
-#  Settings and About consoles, the saved settings applied at start-up, log retention, and the
-#  ConstrainedLanguage message points at code signing (Sign-Toolkit.ps1).  2026-10-22: the Commands
-#  console (80-Console-Commands.ps1).
+#  old-name shim was removed.  2026-10-21: the all-in-one text and its paste mode were retired,
+#  the tool runs from its files only; 12-Settings, the Settings and About consoles, the saved
+#  settings applied at start-up, log retention, and the ConstrainedLanguage message points at
+#  code signing (Sign-Toolkit.ps1).  2026-10-22: the Commands console (80-Console-Commands.ps1).
 #  ---------------------------------------------------------------------
 #  HUMAN REVIEW  (fill in by hand and keep it in the file)
 #  Reviewer   : ______________________________   Date : ______________
@@ -74,8 +75,9 @@ $script:SpokeMode = [bool]$Spoke   # read by Get-PatchGroups (this computer is t
 # 3. Load the building blocks - an explicit list in load order; any other .ps1 in lib\ is reported, never run.
 $script:LibFiles = @('01-Config.ps1', '02-Logging.ps1', '03-Groups.ps1', '04-Patches.ps1', '05-WinRM.ps1', '06-Install.ps1',
                      '07-Gui.ps1', '08-CodeTour.ps1', '09-Reports.ps1', '10-Checks.ps1', '11-ChangeLog.ps1', '12-Settings.ps1', '13-GroupPolicy.ps1', '14-State.ps1', '15-Sessions.ps1',
-                     '20-Console-Patching.ps1', '21-Patching-Analysis.ps1', '30-Console-Health.ps1', '31-Health-Scripts.ps1', '40-Console-Security.ps1', '45-Security-Gpo.ps1', '46-Security-Compliance.ps1', '47-Licensing.ps1', '48-Directory.ps1', '49-ServerRoles.ps1', '50-Console-Software.ps1',
-                     '60-Console-Settings.ps1', '70-Console-About.ps1', '71-About-Migration.ps1', '80-Console-Commands.ps1')
+                     '20-Console-Patching.ps1', '21-Patching-Analysis.ps1', '30-Console-Health.ps1', '31-Health-Scripts.ps1', '40-Console-Security.ps1', '44-Security-Essentials.ps1', '45-Security-Gpo.ps1', '46-Security-Compliance.ps1', '47-Licensing.ps1', '48-Directory.ps1', '49-ServerRoles.ps1', '50-Console-Software.ps1',
+                     '60-Console-Settings.ps1', '70-Console-About.ps1', '71-About-Migration.ps1', '80-Console-Commands.ps1', '81-Commands-Tasks.ps1',
+                     '90-Console-Networks.ps1', '91-Networks-Reading.ps1', '92-Networks-Applications.ps1', '93-Networks-Map.ps1', '94-Networks-Hosts.ps1', '95-Console-SharedLinks.ps1', '96-SharedLinks-RemoteDesktop.ps1')
 $libFolder = Join-Path $script:RootFolder 'lib'
 if (-not (Test-Path -LiteralPath $libFolder)) {
     throw "Cannot find the 'lib' folder next to Start-WinRMToolkit.ps1 ('$script:RootFolder'). Copy the whole tool folder."
@@ -125,6 +127,6 @@ if ($NoGui) {
     try {
         Show-ToolkitGui
     } finally {
-        if ($script:Credential) { Clear-PatcherCredential }
+        if (Test-AccountsHeld) { Clear-PatcherCredential }
     }
 }

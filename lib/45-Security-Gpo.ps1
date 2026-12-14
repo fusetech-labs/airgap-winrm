@@ -303,7 +303,7 @@ function Get-ImpactProbeResult {
 }
 
 # The colour of the Impact cell - the only coloured cell on the page.  Blue = no impact found: green is kept for
-# "Enforced", so a colour never suggests a setting is already in place when it is not.
+# "Enforced" and "Compliant", so a colour never suggests a setting is already in place when it is not.
 $script:ImpactCellColours = @{ Red = 'LightCoral'; Amber = 'Khaki'; Grey = 'Gainsboro'; Blue = 'LightSkyBlue'; Green = 'PaleGreen' }
 
 # Well-known accounts in user-right values (secedit lists SIDs)
@@ -379,9 +379,9 @@ function Get-GpoGapRows {
     # Compliant / Not read.
     param([string]$Server)
     if (-not (Test-SecurityCollected -Server $Server)) { return @() }
-    # kept in the check-row cache under "GpoGaps|<server>": every repaint and every keystroke in Find asked for these rows
-    # again (90 settings x a scan of the server's RSoP each).  Cleared with the server's rows: a new audit, impact check or
-    # Group Policy read (Invoke-Collector), a profile, tailoring or data-file change.
+    # kept in the check-row cache under "GpoGaps|<server>": every repaint and every keystroke in Find asks for these
+    # rows again (every setting x a scan of the server's RSoP).  Cleared with the server's rows: a new audit, impact
+    # check or Group Policy read (Invoke-Collector), a profile, tailoring or data-file change.
     if (-not $script:CheckRowCache) { $script:CheckRowCache = @{} }
     $cacheKey = 'GpoGaps|' + $Server
     if ($script:CheckRowCache.ContainsKey($cacheKey)) { return @($script:CheckRowCache[$cacheKey]) }
@@ -460,8 +460,7 @@ function Get-GpoGapSummaryRows {
     # in the order of the recommended GPOs, so they can be worked through one GPO at a time.
     param([string[]]$Servers, [switch]$All, [object[]]$GapRows = $null)
     $perServer = $GapRows; if ($null -eq $perServer) { $perServer = @(foreach ($s in $Servers) { Get-GpoGapRows -Server $s }) }
-    # the rows indexed by check once: 90 settings x a pipeline over every server's rows was a second of every repaint and
-    # of every keystroke in Find
+    # the rows indexed by check once: one pass, not a pipeline over every server's rows for each setting
     $byId = @{}
     foreach ($r in @($perServer)) { $id = [string]$r.Id; if (-not $byId.ContainsKey($id)) { $byId[$id] = New-Object System.Collections.Generic.List[object] }; $byId[$id].Add($r) }
     $guide = Get-GpoGuidance
@@ -472,7 +471,7 @@ function Get-GpoGapSummaryRows {
         $n++
         $mine = @(); if ($byId.ContainsKey([string]$e.Check)) { $mine = $byId[[string]$e.Check].ToArray() }
         if ($mine.Count -eq 0) { continue }
-        # one pass over the rows answers every count (a pipeline per question, 15 of them for 90 settings, was most of the page)
+        # one pass over the rows answers every count (not a pipeline per question)
         $gaps = @(); $unreadHere = @(); $statusCount = @{}; $anyEnforced = $false
         foreach ($m in $mine) {
             if ($m.Gap) { $gaps += $m }
@@ -518,7 +517,7 @@ function Get-GpoGapSummaryRows {
             }
         }
         if ($details.Length -gt 400) { $details = $details.Substring(0, 400) + '...' }
-        # the value now: one line per distinct value, with how many servers have it when they differ
+        # the value now: each distinct value, with how many servers have it when they differ
         $basis = $gaps; if ($basis.Count -eq 0) { $basis = $mine }
         $nowGroups = @($basis | Group-Object Now)
         $nowText = $(if ($nowGroups.Count -eq 1) { [string]$nowGroups[0].Name } else { (@($nowGroups | Sort-Object Count -Descending | ForEach-Object { '{0} [{1}]' -f $_.Name, $_.Count }) -join '; ') })
@@ -647,13 +646,13 @@ function New-SecurityGpoPage {
             Write-PatchLog ('GPO impact check by {0}: {1} server(s), {2} setting(s) with a gap - {3} impact found, {4} check first, {5} no impact' -f (Get-OperatorIdentity), $servers.Count, $rows.Count, @($rows | Where-Object { $_.Light -eq 'Red' }).Count, @($rows | Where-Object { $_.Light -eq 'Amber' }).Count, @($rows | Where-Object { $_.Light -eq 'Blue' }).Count) 'INFO'
         } }))
     $bar.Controls.Add((New-GuiButton -Text 'GPO plan...' -X 935 -Y 5 -W 110 -H 32 -ReadOnly -Tip 'The gaps grouped into the recommended GPOs' -OnClick {
-        Invoke-GuiAction -Name 'GPO plan' -ReadOnly -Action {
+        Invoke-GuiAction -Name 'GPO plan' -NoRepaint -ReadOnly -Action {
             if (-not (Test-GuiDialogAllowed 'The GPO plan')) { return }
             Show-DetailsWindow -Title 'GPO plan' -Html (Get-GpoPlanHtml -Servers (Get-SecurityShownServers))
         } }))
     $count = New-Object System.Windows.Forms.Label; $count.Location = New-Object System.Drawing.Point(8, 42); $count.AutoSize = $true; $count.ForeColor = 'DimGray'
     $bar.Controls.Add($count)
-    # no explainer text on the page: what the rows and the Impact column mean is the tool tip of the count and of the page tab
+    # no explainer text on the page: the count carries the page tab's tool tip
     $script:Gui['Tips'].SetToolTip($count, $Page.ToolTipText)
     $Page.Controls.Add($grid); $Page.Controls.Add($bar); $grid.BringToFront()
     $script:Gui['GpoGapGrid'] = $grid; $script:Gui['GpoGapFilter'] = $filter; $script:Gui['GpoGapAll'] = $showAll; $script:Gui['GpoGapCount'] = $count; $script:Gui['GpoGapGpoCombo'] = $gpoCombo

@@ -266,8 +266,8 @@ function Get-GpoSettingSource {
     $lines = @($g.Rsop)
     if ($lines.Count -eq 0) { return $out }   # an empty RSoP is not knowledge: "missing from Group Policy" would be a guess
     $out.Known = $true
-    # one index per result ("kind|key" -> the line's fields), built on first use and kept with the server: 90 guided
-    # settings x every server x a scan of up to 3000 lines was most of a repaint of the GPO page
+    # one index per result ("kind|key" -> the line's fields), built on first use and kept with the server: a guided
+    # setting is then a lookup, not a scan of up to 3000 lines
     $index = $null
     if ($Server) {
         if (-not $script:RsopIndexCache) { $script:RsopIndexCache = @{} }
@@ -305,7 +305,8 @@ function Get-GpoSettingSource {
 }
 
 function Get-GpoSummaryText {
-    # The Health grid's GPO cell: "9 applied", "9 applied, 1 failing", "trust broken", "workgroup", "stale 3 d".
+    # The Health grid's GPO cell: "9 applied", "9 applied, 1 failing", "9 applied, stale 72 h", "trust broken",
+    # "workgroup".
     param([string]$Server)
     $g = Get-CollectorResult -Name 'Gpo' -Server $Server
     if (-not $g) { return '' }

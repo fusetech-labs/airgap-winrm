@@ -12,12 +12,13 @@
 #     changes\change-log.csv (here)  one row per server per action, with
 #                                    the result - shown on each server's
 #                                    details page and in the Change log
-#                                    window, filterable, exportable
+#                                    window, which can be saved as HTML
 #     on the server itself           the Application event the tool
 #                                    writes (900 patch, 910 software, 920
 #                                    reboot, 930 command, 940 Trellix
-#                                    Agent services) and
-#                                    C:\PatchStaging\change-log.txt
+#                                    Agent services, 950 scheduled
+#                                    task) and
+#                                    C:\WinRMToolkit\change-log.txt
 #  The CSV is append-only: rows are added, never edited by the tool.
 #  The Settings tab decides, per action, whether a change record is
 #  required, may be replaced by a "maintenance activity - no change
@@ -53,6 +54,7 @@ $script:ChangeActions = [ordered]@{
     'Software stage'            = 'Software: STAGE ONLY (copies installers, installs nothing)'
     'Trellix Agent services'    = 'Both consoles: Start / Stop Trellix Agent (ticked) - the two agent services to Automatic and running, or Disabled and stopped'
     'Command (may change)'      = 'Commands: a typed command that is not read-only'
+    'Scheduled task'            = 'Commands: Task Scheduler - Deploy and start, Start, Stop and Remove of a scheduled task'
 }
 $script:ChangePolicyNames = [ordered]@{ Required = 'Change record required'; Maintenance = 'Change record, or maintenance'; NotRecorded = 'Not recorded' }
 $script:ChangeFieldNames = [ordered]@{ Ref = 'Change reference'; ApprovedBy = 'Approved by'; Window = 'Change window'; Notes = 'Notes' }
@@ -183,11 +185,11 @@ function Get-ChangeLogSection {
     # The "Change log" section of a server's details page.
     param([string]$Server)
     $rows = @(Get-ChangeLogRows -Server $Server)
-    return @{ Heading = 'Change log (changes\change-log.csv)'; Rows = $rows; Columns = @('Time', 'Action', 'Item', 'ChangeRef', 'ChangeSystem', 'ApprovedBy', 'Window', 'Operator', 'Result', 'Notes'); Note = 'Every install, removal, reboot and command that may change the server this tool made, with the change it belonged to. The server keeps the same record in its Application log (events 900 patch / 910 software / 920 reboot / 930 command) and in C:\PatchStaging\change-log.txt.' }
+    return @{ Heading = 'Change log (changes\change-log.csv)'; Rows = $rows; Columns = @('Time', 'Action', 'Item', 'ChangeRef', 'ChangeSystem', 'ApprovedBy', 'Window', 'Operator', 'Result', 'Notes'); Note = 'Every install, removal, reboot and command that may change the server this tool made, with the change it belonged to. The server keeps the same record in its Application log (events 900 patch / 910 software / 920 reboot / 930 command / 940 Trellix Agent services / 950 scheduled task) and in C:\WinRMToolkit\change-log.txt.' }
 }
 
 function Show-ChangeLogWindow {
-    # The Change log button: every record, newest first, with the filter box of the details window.
+    # The Change log button: every record, newest first, in a details window (Save as HTML... keeps a copy).
     if (-not (Test-GuiDialogAllowed 'The change log')) { return }
     $rows = @(Get-ChangeLogRows)
     $facts = @(@('File', (Get-ChangeLogPath)), @('Rows', $rows.Count))
@@ -238,7 +240,7 @@ function Request-ChangeRecord {
         $intro = New-Object System.Windows.Forms.Label; $intro.Location = New-Object System.Drawing.Point(12, 10); $intro.Size = New-Object System.Drawing.Size(600, 74)
         $req = 'Fields marked * must be filled in.'
         if ($required.Count -eq 0) { $req = 'Every field is optional (Settings tab).' }
-        $intro.Text = ("{0} on {1} server(s): {2}`r`n{3}`r`nThe record goes into changes\change-log.csv with the result, and onto each server (its event log and C:\PatchStaging\change-log.txt)." -f $Action, @($Servers).Count, $(if ($Items.Length -gt 160) { $Items.Substring(0, 160) + '...' } else { $Items }), $req)
+        $intro.Text = ("{0} on {1} server(s): {2}`r`n{3}`r`nThe record goes into changes\change-log.csv with the result, and onto each server (its event log and C:\WinRMToolkit\change-log.txt)." -f $Action, @($Servers).Count, $(if ($Items.Length -gt 160) { $Items.Substring(0, 160) + '...' } else { $Items }), $req)
         $dlg.Controls.Add($intro)
         $fields = @{}
         $y = 92

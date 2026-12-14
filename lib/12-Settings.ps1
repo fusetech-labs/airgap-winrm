@@ -29,7 +29,8 @@
 # =====================================================================
 
 # Every setting the Settings tab offers, in the order it shows them.  Type: bool, int (Min..Max), text (MaxLen),
-# list (texts), fields (ChangeRequiredFields), policy (ChangePolicy), checks (SafetyChecks).  Section = its box.
+# list (texts; Check = 'ipv4range': IPv4 ranges), fields (ChangeRequiredFields), policy (ChangePolicy), checks
+# (SafetyChecks).  Section = its box.
 $script:SettingSpecs = @(
     @{ Key = 'SafetyChecks';         Section = 'Checks'; Type = 'checks'; Label = 'Pre-action confirmations' }
     @{ Key = 'ChangeSystem';         Section = 'Change'; Type = 'text'; MaxLen = 60; Label = 'Change management system' }
@@ -100,6 +101,10 @@ $script:SettingSpecs = @(
     @{ Key = 'MinMemoryGB';          Section = 'Health'; Type = 'int'; Min = 1; Max = 4096; Label = 'Hardware: Warn below this much memory (GB)' }
     @{ Key = 'MinCpuScore';          Section = 'Health'; Type = 'int'; Min = 0; Max = 1000; Label = 'Hardware: Warn below this speed score (0 = show only)'; Tip = 'One-thread speed score, millions sorted a second; 0 = not judged' }
     @{ Key = 'ImpactDays';           Section = 'Security'; Type = 'int'; Min = 1; Max = 365; Label = 'Impact checks look back this many days' }
+    @{ Key = 'NetworksKeepDays';    Section = 'Networks'; Type = 'int'; Min = 1; Max = 3650; Label = 'Connections: forget one not seen for (days)'; Tip = 'A connection no check has seen for this long leaves the tables' }
+    @{ Key = 'NetworksMigration';   Section = 'Networks'; Type = 'bool'; Label = 'Cloud migration: show the facts view and the strategy column'; Tip = 'Ticked: a Migration view, and a strategy recorded per application' }
+    @{ Key = 'NetworksInsideRanges'; Section = 'Networks'; Type = 'list'; MaxLen = 18; Check = 'ipv4range'; Label = 'Public ranges used inside this network (CIDR)'; Tip = 'Treated as private: named by DNS, asked by Find hosts' }
+    @{ Key = 'PortalLicenceWarnDays'; Section = 'SharedLinks'; Type = 'int'; Min = 1; Max = 730; Label = 'Licences: name one that expires within (days)'; Tip = 'A licence or contract ending this soon is marked on Shared Links' }
 )
 
 function Get-SettingSpec {
@@ -137,6 +142,9 @@ function ConvertTo-SettingValue {
         }
         'list' {
             $items = @(@($Value) | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })
+            # IPv4 ranges: each in its plain form - its first address and its length - and once (ConvertTo-IPv4Range says
+            # what is wrong with one that is not)
+            if ($Spec.Check -eq 'ipv4range') { return , [string[]]@(Get-UniqueNames @(foreach ($i in $items) { (ConvertTo-IPv4Range $i).Text })) }
             foreach ($i in $items) { if (-not (Test-SettingText $i $Spec.MaxLen)) { throw ("'{0}' is not plain text of at most {1} characters" -f $i, $Spec.MaxLen) } }
             return , [string[]]$items
         }

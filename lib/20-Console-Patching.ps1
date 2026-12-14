@@ -25,6 +25,11 @@
 #  Reboot (ticked) say what they changed when they give the update locks back; CR21-27 an update history the server
 #  counts and hands back without titles is said as that on the server's page; with CR21-29 the Help row of "Blocked:
 #  installing" asks for a reboot only where the first update needs one.
+#  Version 2.5: one Accounts... button opens the Accounts window - the administrator's accounts with what each is
+#  for, the group files with the accounts their servers are asked with and the servers that wait, and the Assign
+#  window (group files, domains, servers by name - ticked, or typed: Resolve-AccountAssignServer - and every other
+#  server).  An account is asked for in the account window of the toolkit (New-AccountPromptForm: in front of the
+#  window that asked, the password never a text of PowerShell).  The toolbar ends at 1415 px.
 #  ---------------------------------------------------------------------
 #  HUMAN REVIEW  (fill in by hand and keep it in the file)
 #  Reviewer   : ________cf______________________   Date : __30-10-2026____________
@@ -66,7 +71,7 @@ function Get-CheckedPatches {
 
 function Update-PatchList {
     $list = $script:Gui['PatchList']
-    # ticks are kept by file path across repaints (any button repaints; the ticks used to vanish)
+    # ticks are kept by file path across repaints (any button repaints)
     $keep = @{}; $old = @($script:Gui['PatchListPaths'])
     for ($i = 0; $i -lt $list.Items.Count -and $i -lt $old.Count; $i++) { if ($list.GetItemChecked($i)) { $keep[[string]$old[$i]] = $true } }
     $list.Items.Clear()
@@ -88,7 +93,6 @@ function Update-PatchList {
         [void]$list.Items.Add($line, [bool]$keep[[string]$p.FullName]); $paths += [string]$p.FullName
     }
     $script:Gui['PatchListPaths'] = $paths
-    $script:Gui['PatchFolderLabel'].Text = 'Folder: ' + $script:Config.PatchFolder + "`r`n" + 'Sub-folders: Windows and DotNet are installed by the tool; SQL, Exchange and Other are reported only.'
 }
 
 function Update-ServerList {
@@ -213,6 +217,7 @@ function Update-ServerList {
         if ($offline) { Set-GridItemCellColour -Item $item -Index 0 -Colour 'LightGray' }   # never called over WinRM (winrm: no): the name cell grey, in every console
         [void]$lv.Items.Add($item)
     }
+    Update-GridSort -Grid $lv   # sorted by a heading (Set-GridSort, 07-Gui.ps1): the new rows come back in that order
     } finally { $lv.EndUpdate(); $script:GridProgrammatic = $false; $script:Gui['PatchRebuilding'] = $false }
     Resize-GridFillColumn -Grid $lv
     $script:Gui['CountLabel'].Text = ('{0} server row(s) shown, {1} ticked' -f $lv.Items.Count, (Get-CheckedServers).Count)
@@ -236,13 +241,17 @@ function ConvertFrom-FixedWidthLines {
 }
 
 function Get-ServerDetailsHtml {
-    # The double-click page for one server: status, every patch file's verdict, both update lists, inventory.
+    # The double-click page for one server: status, every patch file's verdict, the cumulative updates known for its
+    # build, both update lists, inventory.
     param([string]$Name)
     $s = $script:ServerStatus[$Name]
     $facts = @(, @('Last checked', ($s.Checked.ToString('yyyy-MM-dd HH:mm:ss') + ' (' + (Get-ResultAgeText $s.Checked) + ' ago)')))   # the comma keeps the pair as ONE element (@(@(a, b)) would flatten it)
+    # the account the server is asked with (ACCOUNTS, 05-WinRM.ps1) - not for one that is never called over WinRM
+    $remoteOff = Test-RemoteDisabled -Name $Name
+    if (-not $remoteOff) { $facts += , @('Connects as', (Get-ServerAccountWords -ComputerName $Name)) }
     if (-not $s.Reachable) { return (New-DetailsHtml -Title "Server: $Name" -Console 'Patching' -Subtitle ('unreachable: ' + $s.Error) -Facts $facts) }
     if (Get-ResultFailure $s) { $facts += , @('Latest attempt', ((Format-LastChecked $s.LastAttempt) + ' FAILED: ' + (Get-ResultFailure $s) + ' - this page shows the result of the check above')) }
-    if (Test-RemoteDisabled -Name $Name) { $facts += , @('Source', "the server's own self-check (marked 'winrm: no' in the group file: never called over WinRM)") }
+    if ($remoteOff) { $facts += , @('Source', "the server's own self-check (marked 'winrm: no' in the group file: never called over WinRM)") }
     $facts += @(
         @('OS', [string]$s.Caption), @('Build', [string]$s.Build), @('Last boot', [string]$s.LastBoot), @('Up', "$($s.UptimeDays) d"), @('Free on C', "$($s.FreeGB) GB"),
         @('Pending reboot', (Get-PendingRebootText -Status $s)),
@@ -270,6 +279,13 @@ function Get-ServerDetailsHtml {
         @{ Heading = 'Pending file rename operations'; Lines = @($s.PfroEntries); Note = ('{0} entries, the first {1} shown. Files Windows will rename or delete at the next boot because they were locked. Installers and anti-virus products add to this list constantly, so on its own it is a weak sign: temp or AV files = ignore; Windows\WinSxS or servicing files = reboot.' -f $s.PfroCount, @($s.PfroEntries).Count) },
         @{ Heading = 'Installed hotfixes (Get-HotFix)'; Rows = (ConvertFrom-FixedWidthLines -Lines $s.HotFixLines -Columns @('KB', 'Installed', 'Type', 'Installed by')); Columns = @('KB', 'Installed', 'Type', 'Installed by'); Note = 'Only CBS packages still present on the box. Each cumulative update supersedes the previous one, which then drops off this list, so a well patched server shows only a handful. This is the primary "is KB x installed?" source because it reflects what is on disk now.' },
         @{ Heading = ('Windows Update history, newest first{0}' -f $(if (@($s.HistoryLines).Count -gt 0 -and [int]$s.HistoryCount -gt @($s.HistoryLines).Count) { ' - the latest of {0}' -f $s.HistoryCount } else { '' })); Rows = (ConvertFrom-FixedWidthLines -Lines $s.HistoryLines -Columns @('Date', 'Operation', 'Result', 'KB', 'Title')); Columns = @('Date', 'Operation', 'Result', 'KB', 'Title'); Note = $(if ($s.HistoryError) { 'COULD NOT READ THE HISTORY: ' + $s.HistoryError } elseif ([int]$s.HistoryCount -eq 0) { 'Read, and empty: the Windows Update agent has installed nothing on this server, or its history was cleared. Updates installed with DISM or wusa - as this tool does - are not recorded here; Get-HotFix above lists them.' } elseif (@($s.HistoryLines).Count -eq 0) { ('Nothing to list: the Windows Update agent counts {0} entries, and none of the newest it handed back carries a title. Get-HotFix above is the list to go by.' -f $s.HistoryCount) } else { 'The same list as Settings > Update history: every install attempt, including superseded updates, Defender definitions and failures. A KB whose newest entry is a successful Install counts as "Installed (history)" in the grid even when Get-HotFix no longer lists it.' }) })
+    # every cumulative update known for the server's build, under the patch files: what the vendor says of each, and
+    # what the status checks on record read (Get-KnownUpdateRows, 40-Console-Security.ps1)
+    $known = @(Get-KnownUpdateRows -Status $s)
+    if ($known.Count -gt 0) {
+        $updates = @{ Heading = ('Cumulative updates known for build {0}' -f (([string]$s.Build) -split '\.')[0]); Rows = $known; Columns = @('Light', 'On this server', 'KB', 'Released', 'Brings', 'Vulnerabilities fixed', 'Rated critical', 'Reported exploited', 'Rating read', 'First read in effect', 'Last read missing', 'Known from'); Note = (Get-KnownUpdatesSourceText) }
+        $sections = @($sections[0], $sections[1], $updates) + @($sections[2..($sections.Count - 1)])
+    }
     $inv = Get-CollectorResult -Name 'Inventory' -Server $Name
     if ($inv -and $inv.Reachable) {
         # each line in parentheses: a comma binds tighter than +, so 'a' + 'b', 'c' + 'd' would be ONE string (field finding 2026-10-29)
@@ -285,6 +301,513 @@ function Get-ServerDetailsHtml {
     }
     $sections += Get-ChangeLogSection -Server $Name
     return (New-DetailsHtml -Title "Server: $Name" -Subtitle 'status, patch verdicts, both update lists, the inventory and the change log' -Console 'Patching' -Facts $facts -Sections $sections)
+}
+
+# ---------------------------------------------------------------------
+#  THE ACCOUNTS WINDOW (the "Accounts..." button; ACCOUNTS, 05-WinRM.ps1)
+# ---------------------------------------------------------------------
+function New-AccountsForm {
+    # The operator's accounts, one row each in the order of the list (Get-AccountRows), and last the current login while
+    # no account is for every other server; under them the group files (Get-AccountGroupRows) - no server is listed by
+    # name.  Add account..., Assign..., Enter password..., Remove and Forget passwords act at once; the window stays open.
+    # Returns its state: Form, Message, Split, Accounts, Groups, Status, Add, Assign, Password, Remove, Forget, Close,
+    # Buttons, Busy, Select (the key of the account to select at the next fill).
+    $dlg = New-ToolkitDialogForm
+    $dlg.Text = 'Accounts'
+    $dlg.Size = New-Object System.Drawing.Size(1120, 640); $dlg.StartPosition = 'CenterParent'; $dlg.MinimizeBox = $false
+    $dlg.MinimumSize = New-Object System.Drawing.Size(820, 440)
+    $dlg.Font = New-Object System.Drawing.Font('Segoe UI', 9)
+    $msg = New-Object System.Windows.Forms.Label
+    $msg.Dock = 'Top'; $msg.Height = 30; $msg.Padding = New-Object System.Windows.Forms.Padding(8, 9, 8, 0)
+    $msg.Text = 'Passwords are kept in memory only and never written to disk: closing the toolkit forgets them. The account names and what they are for are saved for you, without passwords.'
+    $dlg.Controls.Add($msg)
+    $bar = New-DialogButtonBar -Dialog $dlg -Buttons @(
+        @{ Text = 'Add account...'; Width = 120; Tip = 'An account to add: its name and its password' },
+        @{ Text = 'Assign...'; Width = 90; Tip = 'The group files, domains and servers the selected account is for' },
+        @{ Text = 'Enter password...'; Width = 130; Tip = 'The password of the selected account, kept in memory' },
+        @{ Text = 'Remove'; Width = 80; Tip = 'Takes the selected account out of the list' },
+        @{ Text = 'Forget passwords'; Width = 130; Tip = 'Forgets every password held; the names stay' },
+        @{ Text = 'Close'; Result = 'Cancel'; Width = 90 })
+    $status = New-Object System.Windows.Forms.Label
+    $status.AutoSize = $false; $status.AutoEllipsis = $true; $status.ForeColor = 'DimGray'
+    $status.Location = New-Object System.Drawing.Point(10, 13); $status.Size = New-Object System.Drawing.Size([Math]::Max(60, $bar.Buttons[0].Left - 20), 20); $status.Anchor = 'Top, Left, Right'
+    $bar.Panel.Controls.Add($status)
+    $split = New-Object System.Windows.Forms.SplitContainer
+    $split.Dock = 'Fill'; $split.Orientation = 'Horizontal'
+    $lists = @()
+    foreach ($spec in @(
+            @{ Title = 'ACCOUNTS'; Panel = $split.Panel1; Columns = @(@('Account', 230), @('For', 420), @('Servers', 70), @('Password', 90), @('First logon', 250)); Fill = 1 },
+            @{ Title = 'GROUP FILES'; Panel = $split.Panel2; Columns = @(@('Group', 190), @('Servers', 60), @('Connect as', 300), @('Waiting', 520)); Fill = 3 })) {
+        $view = New-Object System.Windows.Forms.ListView
+        $view.View = 'Details'; $view.FullRowSelect = $true; $view.GridLines = $true; $view.HideSelection = $false; $view.MultiSelect = $false; $view.Dock = 'Fill'
+        foreach ($c in @($spec.Columns)) { [void]$view.Columns.Add([string]$c[0], [int]$c[1]) }
+        $view.Columns[[int]$spec.Fill].Tag = 'fill:300'   # takes the spare width of a wider window (Resize-GridFillColumn, 07-Gui.ps1)
+        $view.Add_Resize({ Resize-GridFillColumn -Grid $this })
+        $head = New-Object System.Windows.Forms.Label
+        $head.Dock = 'Top'; $head.Height = 24; $head.Text = [string]$spec.Title; $head.Padding = New-Object System.Windows.Forms.Padding(4, 6, 0, 0)
+        $head.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
+        $spec.Panel.Controls.Add($view); $spec.Panel.Controls.Add($head); $view.BringToFront()
+        $lists += $view
+    }
+    $dlg.Controls.Add($split)
+    $split.BringToFront()   # the lists fill what the message and the button bar leave
+    try { $split.SplitterDistance = 220 } catch { }
+    $dlg.CancelButton = $bar.Buttons[5]
+    $state = @{ Form = $dlg; Message = $msg; Split = $split; Accounts = $lists[0]; Groups = $lists[1]; Status = $status
+                Add = $bar.Buttons[0]; Assign = $bar.Buttons[1]; Password = $bar.Buttons[2]; Remove = $bar.Buttons[3]; Forget = $bar.Buttons[4]; Close = $bar.Buttons[5]
+                Buttons = @($bar.Buttons[0..4]); Busy = $false; Select = '' }
+    $dlg.Tag = $state
+    $dlg.Add_FormClosing({ if ($this.Tag.Busy) { $_.Cancel = $true } })   # a first logon being tried finishes first
+    $lists[0].Add_SelectedIndexChanged({ Update-AccountsButtons -State $this.FindForm().Tag })
+    $lists[0].Add_DoubleClick({ $st = $this.FindForm().Tag; if ($st.Assign.Enabled) { Invoke-AccountsWindowAction -State $st -Action 'Assign' } })
+    $bar.Buttons[0].Add_Click({ Invoke-AccountsWindowAction -State $this.FindForm().Tag -Action 'Add' })
+    $bar.Buttons[1].Add_Click({ Invoke-AccountsWindowAction -State $this.FindForm().Tag -Action 'Assign' })
+    $bar.Buttons[2].Add_Click({ Invoke-AccountsWindowAction -State $this.FindForm().Tag -Action 'Password' })
+    $bar.Buttons[3].Add_Click({ Invoke-AccountsWindowAction -State $this.FindForm().Tag -Action 'Remove' })
+    $bar.Buttons[4].Add_Click({ Invoke-AccountsWindowAction -State $this.FindForm().Tag -Action 'Forget' })
+    Update-AccountsWindow -State $state
+    return $state
+}
+
+function Update-AccountsWindow {
+    # Fills both lists of the Accounts window.  A refused first logon and a group file whose servers wait are the cells in
+    # colour: something to act on.  The account that was selected stays selected.
+    param($State)
+    $acc = $State.Accounts
+    $keep = [string]$State.Select
+    if (-not $keep -and $acc.SelectedItems.Count -gt 0) { $keep = [string]$acc.SelectedItems[0].Tag }
+    $State.Select = ''
+    $acc.BeginUpdate()
+    try {
+        $acc.Items.Clear()
+        foreach ($r in @(Get-AccountRows)) {
+            $it = New-Object System.Windows.Forms.ListViewItem([string]$r.Account)
+            foreach ($v in @([string]$r.For, [string]$r.Servers, [string]$r.Password, [string]$r.Logon)) { [void]$it.SubItems.Add($v) }
+            $it.Tag = [string]$r.Key
+            if ([string]$r.Logon -like 'REFUSED*') { $it.UseItemStyleForSubItems = $false; $it.SubItems[4].BackColor = [System.Drawing.Color]::Khaki }
+            [void]$acc.Items.Add($it)
+            if ($keep -and [string]$r.Key -eq $keep) { $it.Selected = $true }
+        }
+    } finally { $acc.EndUpdate() }
+    $grp = $State.Groups
+    $grp.BeginUpdate()
+    try {
+        $grp.Items.Clear()
+        foreach ($r in @(Get-AccountGroupRows)) {
+            $it = New-Object System.Windows.Forms.ListViewItem([string]$r.Group)
+            foreach ($v in @([string]$r.Servers, [string]$r.'Connect as', [string]$r.Waiting)) { [void]$it.SubItems.Add($v) }
+            if ([string]$r.Waiting) { $it.UseItemStyleForSubItems = $false; $it.SubItems[3].BackColor = [System.Drawing.Color]::Khaki }
+            [void]$grp.Items.Add($it)
+        }
+    } finally { $grp.EndUpdate() }
+    Update-AccountsButtons -State $State
+}
+
+function Update-AccountsButtons {
+    # Assign..., Enter password... and Remove act on the account selected - not on the current login's row; Forget
+    # passwords while a password is held
+    param($State)
+    if ($State.Busy) { return }
+    $picked = [bool]($State.Accounts.SelectedItems.Count -gt 0 -and [string]$State.Accounts.SelectedItems[0].Tag)
+    foreach ($b in @($State.Assign, $State.Password, $State.Remove)) { $b.Enabled = $picked }
+    $State.Add.Enabled = $true
+    $State.Forget.Enabled = [bool](Test-AccountsHeld)
+}
+
+function Get-AccountsWindowSelection {
+    # The account selected in the Accounts window - its record in the list - or $null (also for the current login's row)
+    param($State)
+    if ($State.Accounts.SelectedItems.Count -eq 0) { return $null }
+    $key = [string]$State.Accounts.SelectedItems[0].Tag
+    if (-not $key.StartsWith('acct:')) { return $null }
+    return (Get-SavedAccount -Name $key.Substring(5))
+}
+
+function Invoke-AccountsWindowAction {
+    # One press in the Accounts window.  Its buttons wait meanwhile - a first logon tried at once keeps the window painted,
+    # and a second press must not start inside it - then both lists are filled again.
+    param($State, [ValidateSet('Add', 'Assign', 'Password', 'Remove', 'Forget')][string]$Action)
+    if ($State.Busy) { return }
+    $State.Busy = $true
+    foreach ($b in @($State.Buttons)) { $b.Enabled = $false }
+    $State.Status.Text = ''
+    try {
+        $picked = Get-AccountsWindowSelection -State $State
+        switch ($Action) {
+            'Add' {
+                $added = Get-PatcherCredential -Reason 'an account to add to your list'
+                if ($added) {
+                    $State.Select = [string]$added.Id
+                    $null = Show-AccountAssignDialog -Account $added -Owner $State.Form
+                    Invoke-AccountsFirstLogonNow -State $State -Name $added.Name
+                }
+            }
+            'Assign' { if ($picked -and (Show-AccountAssignDialog -Account $picked -Owner $State.Form)) { $State.Select = [string]$picked.Id; Invoke-AccountsFirstLogonNow -State $State -Name $picked.Name } }
+            'Password' {
+                if ($picked) {
+                    $State.Select = [string]$picked.Id
+                    if (Get-PatcherCredential -Account $picked.Name -Reason ('the password of {0}' -f $picked.Name)) { Invoke-AccountsFirstLogonNow -State $State -Name $picked.Name }
+                }
+            }
+            'Remove' { if ($picked) { $null = Remove-SavedAccount -Name $picked.Name } }
+            'Forget' { Clear-PatcherCredential }
+        }
+    } catch { Write-PatchLog ("Accounts: {0}" -f (Get-ShortError $_)) 'ERROR' }
+    finally {
+        $State.Busy = $false
+        if (-not $State.Form.IsDisposed) { Update-AccountsWindow -State $State }
+    }
+}
+
+function Invoke-AccountsFirstLogonNow {
+    # The first logon of an account at once, from the Accounts window (Invoke-AccountFirstLogon, 05-WinRM.ps1): the window
+    # says what it waits for; then the First logon column says how it went, and a server that gave no answer is named
+    param($State, [string]$Name)
+    $a = Get-SavedAccount -Name $Name
+    if (-not $a -or -not $a.Credential -or (Get-AccountTried -Key $a.Id)) { return }
+    $State.Status.Text = ('Trying the first logon of {0} ...' -f $a.Name); $State.Status.Refresh()
+    $t = Invoke-AccountFirstLogon -Name $a.Name
+    $State.Status.Text = $(if ($t -and $t.Outcome -eq 'no answer') { ('{0} gave no answer ({1}): the next check tries the first logon of {2} again' -f $t.Server, $t.Reason, $a.Name) } else { '' })
+}
+
+function New-AccountAssignForm {
+    # What an account is for (Assign... in the Accounts window): the group files and the domains - ticked when assigned to
+    # it, each with how many servers it has and the account that has it now - the servers assigned to it by name, and
+    # every other server.  A server is added by name - typed into the Server box, a part of the name is enough while one
+    # server has it (Resolve-AccountAssignServer) - or with the servers ticked on the O/S Patching tab.  Each of these
+    # belongs to one account at most: OK takes what is ticked here from the account that had it (Save-AccountAssignForm).
+    # Returns its state: Form, Account, GroupList, GroupKeys, DomainList, DomainKeys, ServerList, Pick, AddOne, PickSays,
+    # Listed, Holders, AddTicked, RemoveServers, Every, Ticked, OK.
+    param([Parameter(Mandatory = $true)]$Account, [string[]]$Ticked = @())
+    Sync-SavedAccounts
+    $idx = Get-AccountIndex
+    $mine = [string]$Account.Id
+    $nowText = { param($Has) if ($Has -and [string]$Has.Id -ne $mine) { ' - now ' + [string]$Has.Name } else { '' } }
+    $dlg = New-ToolkitDialogForm
+    $dlg.Text = ('Assign: {0}' -f $Account.Name)
+    $dlg.Size = New-Object System.Drawing.Size(790, 560); $dlg.StartPosition = 'CenterParent'; $dlg.FormBorderStyle = 'FixedDialog'; $dlg.MaximizeBox = $false; $dlg.MinimizeBox = $false
+    $dlg.Font = New-Object System.Drawing.Font('Segoe UI', 9)
+    $heads = @()
+    foreach ($h in @(@('Group files', 16, 12), @('Domains', 16, 256), @('Servers assigned by name', 396, 12))) {
+        $l = New-Object System.Windows.Forms.Label; $l.Text = [string]$h[0]; $l.Location = New-Object System.Drawing.Point([int]$h[1], [int]$h[2]); $l.AutoSize = $true
+        $l.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold); $heads += $l
+    }
+    $groups = New-Object System.Windows.Forms.CheckedListBox
+    $groups.Location = New-Object System.Drawing.Point(16, 34); $groups.Size = New-Object System.Drawing.Size(360, 210); $groups.CheckOnClick = $true; $groups.IntegralHeight = $false
+    $groupKeys = @()
+    foreach ($g in @($script:Groups)) {
+        if (-not $g -or -not [string]$g.File) { continue }
+        $holder = $idx.Groups[([string]$g.Name).Trim().ToLowerInvariant()]
+        $i = $groups.Items.Add(('{0}  ({1} servers){2}' -f $g.Name, @($g.Servers).Count, (& $nowText $holder)))
+        if ($holder -and [string]$holder.Id -eq $mine) { $groups.SetItemChecked($i, $true) }
+        $groupKeys += [string]$g.Name
+    }
+    # the domains of the servers of the group files, and any assigned to an account
+    $count = @{}
+    foreach ($s in @(Get-AccountListedServers)) { $d = Get-ServerDnsDomain -ComputerName $s; if ($d) { $count[$d] = 1 + [int]$count[$d] } }
+    foreach ($other in @($script:Accounts)) { if ($other) { foreach ($d in @($other.Domains)) { if ($d -and -not $count.ContainsKey([string]$d)) { $count[[string]$d] = 0 } } } }
+    $domainKeys = @($count.Keys | Sort-Object)
+    $domains = New-Object System.Windows.Forms.CheckedListBox
+    $domains.Location = New-Object System.Drawing.Point(16, 278); $domains.Size = New-Object System.Drawing.Size(360, 150); $domains.CheckOnClick = $true; $domains.IntegralHeight = $false
+    foreach ($d in $domainKeys) {
+        $holder = $idx.Domains[[string]$d]
+        $i = $domains.Items.Add(('{0}  ({1} servers){2}' -f $d, $count[$d], (& $nowText $holder)))
+        if ($holder -and [string]$holder.Id -eq $mine) { $domains.SetItemChecked($i, $true) }
+    }
+    $every = New-Object System.Windows.Forms.CheckBox
+    $every.Location = New-Object System.Drawing.Point(18, 440); $every.AutoSize = $true
+    $every.Text = 'Every other server' + (& $nowText $idx.Every)
+    $every.Checked = [bool]($idx.Every -and [string]$idx.Every.Id -eq $mine)
+    $servers = New-Object System.Windows.Forms.ListBox
+    $servers.Location = New-Object System.Drawing.Point(396, 34); $servers.Size = New-Object System.Drawing.Size(360, 318); $servers.SelectionMode = 'MultiExtended'; $servers.IntegralHeight = $false
+    foreach ($s in @($Account.Servers)) { [void]$servers.Items.Add([string]$s) }
+    # a server by its name: the box offers the servers of the group files as their names are typed, so a server need
+    # not be ticked on the tab first
+    $listed = @(Get-UniqueNames @(foreach ($g in @($script:Groups)) { if ($g) { $g.Servers } }) | Where-Object { $_ -and -not (Test-ThisComputer -Name $_) })
+    $pickLabel = New-Object System.Windows.Forms.Label
+    $pickLabel.Text = 'Server'; $pickLabel.Location = New-Object System.Drawing.Point(396, 365); $pickLabel.AutoSize = $true
+    $pick = New-Object System.Windows.Forms.TextBox
+    $pick.Location = New-Object System.Drawing.Point(446, 361); $pick.Size = New-Object System.Drawing.Size(206, 23); $pick.MaxLength = 253
+    $pick.AutoCompleteMode = 'SuggestAppend'; $pick.AutoCompleteSource = 'CustomSource'
+    if ($listed.Count -gt 0) { $pick.AutoCompleteCustomSource.AddRange([string[]]$listed) }
+    $addOne = New-Object System.Windows.Forms.Button
+    $addOne.Text = 'Add server'; $addOne.Location = New-Object System.Drawing.Point(660, 359); $addOne.Size = New-Object System.Drawing.Size(96, 28)
+    Set-ButtonFace -Button $addOne
+    $add = New-Object System.Windows.Forms.Button
+    $add.Text = 'Add servers (ticked)'; $add.Location = New-Object System.Drawing.Point(396, 396); $add.Size = New-Object System.Drawing.Size(170, 28)
+    Set-ButtonFace -Button $add
+    $add.Enabled = (@($Ticked | Where-Object { $_ }).Count -gt 0)
+    $drop = New-Object System.Windows.Forms.Button
+    $drop.Text = 'Remove selected'; $drop.Location = New-Object System.Drawing.Point(576, 396); $drop.Size = New-Object System.Drawing.Size(140, 28)
+    Set-ButtonFace -Button $drop
+    $pickSays = New-Object System.Windows.Forms.Label
+    $pickSays.Location = New-Object System.Drawing.Point(396, 432); $pickSays.Size = New-Object System.Drawing.Size(360, 34)
+    if ($script:Gui -and $script:Gui['Tips']) {
+        $script:Gui['Tips'].SetToolTip($add, 'The servers ticked on the O/S Patching tab')
+        $script:Gui['Tips'].SetToolTip($pick, 'A server of the group files: its name, or a part of it')
+    }
+    $dlg.Controls.AddRange(@($heads + @($groups, $domains, $every, $servers, $pickLabel, $pick, $addOne, $add, $drop, $pickSays)))
+    $bar = New-DialogButtonBar -Dialog $dlg -Buttons @(@{ Text = 'OK'; Result = 'OK'; Width = 90; Colour = 'LightGreen' }, @{ Text = 'Cancel'; Result = 'Cancel'; Width = 90 })
+    $dlg.AcceptButton = $bar.Buttons[0]; $dlg.CancelButton = $bar.Buttons[1]
+    # the servers another account has by name: said when one of them is added here
+    $holders = @{}
+    foreach ($k in @($idx.Servers.Keys)) { $held = $idx.Servers[$k]; if ($held -and [string]$held.Id -ne $mine) { $holders[[string]$k] = [string]$held.Name } }
+    $state = @{ Form = $dlg; Account = $Account; GroupList = $groups; GroupKeys = $groupKeys; DomainList = $domains; DomainKeys = $domainKeys; ServerList = $servers
+                Pick = $pick; AddOne = $addOne; PickSays = $pickSays; Listed = $listed; Holders = $holders
+                AddTicked = $add; RemoveServers = $drop; Every = $every; Ticked = @($Ticked | Where-Object { $_ }); OK = $bar.Buttons[0] }
+    $dlg.Tag = $state
+    $addOne.Add_Click({
+        $st = $this.FindForm().Tag
+        $null = Add-AccountAssignServer -State $st
+        $null = $st.Pick.Focus()
+    })
+    # OK with a name still in the Server box: that server is added first, so a name typed is never dropped unsaid.  The
+    # window stays where the name is unclear - and once where another account has the server, so that is read before OK
+    # takes it from that account
+    $dlg.Add_FormClosing({
+        $st = $this.Tag
+        if (-not $st -or $this.DialogResult -ne [System.Windows.Forms.DialogResult]::OK -or -not ([string]$st.Pick.Text).Trim()) { return }
+        if (-not (Add-AccountAssignServer -State $st) -or $st.PickSays.Text) { $_.Cancel = $true; $null = $st.Pick.Focus() }
+    })
+    $pick.Add_TextChanged({ $f = $this.FindForm(); if ($f -and $f.Tag -and $this.TextLength -gt 0) { $f.Tag.PickSays.Text = '' } })
+    # Enter in the Server box adds the server; anywhere else it is OK
+    $pick.Add_Enter({ $f = $this.FindForm(); if ($f -and $f.Tag) { $f.AcceptButton = $f.Tag.AddOne } })
+    $pick.Add_Leave({ $f = $this.FindForm(); if ($f -and $f.Tag) { $f.AcceptButton = $f.Tag.OK } })
+    $add.Add_Click({
+        $st = $this.FindForm().Tag
+        foreach ($n in @($st.Ticked)) { if (@($st.ServerList.Items | Where-Object { [string]$_ -eq $n }).Count -eq 0) { [void]$st.ServerList.Items.Add([string]$n) } }
+    })
+    $drop.Add_Click({
+        $st = $this.FindForm().Tag
+        foreach ($item in @($st.ServerList.SelectedItems)) { $st.ServerList.Items.Remove($item) }
+    })
+    return $state
+}
+
+function Add-AccountAssignServer {
+    # The server typed into the Server box of the Assign window joins "Servers assigned by name", and the box is emptied;
+    # where another account has the server, the window says so.  $true when the server is in the list now; $false when
+    # the text stands for no one server - the window says why, and the text stays in the box.
+    param($State)
+    $hit = Resolve-AccountAssignServer -Text $State.Pick.Text -Listed $State.Listed
+    $State.PickSays.ForeColor = 'Firebrick'; $State.PickSays.Text = [string]$hit.Problem
+    if (-not $hit.Server) { return $false }
+    if (@($State.ServerList.Items | Where-Object { [string]$_ -eq $hit.Server }).Count -eq 0) { [void]$State.ServerList.Items.Add([string]$hit.Server) }
+    $holder = [string]$State.Holders[(Get-AccountServerKey -Name $hit.Server)]
+    if ($holder) { $State.PickSays.ForeColor = 'DimGray'; $State.PickSays.Text = ('{0} is assigned to {1} now: OK takes it from that account.' -f $hit.Server, $holder) }
+    $State.Pick.Text = ''
+    return $true
+}
+
+function Resolve-AccountAssignServer {
+    # The server of the group files that a text typed into the Server box of the Assign window stands for: its name, its
+    # short name, or the one server that has the text in its name.  Returns @{ Server; Problem }: the server, or why
+    # there is none.
+    param([string]$Text = '', [string[]]$Listed = @())
+    $t = ([string]$Text).Trim().TrimEnd('.')
+    if (-not $t) { return @{ Server = ''; Problem = 'Type the name of a server of the group files.' } }
+    $hits = @($Listed | Where-Object { [string]$_ -eq $t })      # -eq on two strings: any capitals are the same name
+    if ($hits.Count -eq 0) { $hits = @($Listed | Where-Object { ([string]$_).Split('.')[0] -eq $t }) }
+    if ($hits.Count -eq 0) { $hits = @($Listed | Where-Object { ([string]$_).IndexOf($t, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 }) }
+    if ($hits.Count -eq 1) { return @{ Server = [string]$hits[0]; Problem = '' } }
+    if ($hits.Count -gt 1) { return @{ Server = ''; Problem = ('{0} servers of the group files have "{1}" in their name: type more of it.' -f $hits.Count, $t) } }
+    return @{ Server = ''; Problem = ('"{0}" is no server of the group files.' -f $t) }
+}
+
+function Save-AccountAssignForm {
+    # OK in the Assign window: the account's group files, domains, servers and every other server become what the window
+    # holds - taken from the account that had them - and the list is saved.  The log says what it is for now.
+    param($State)
+    Sync-SavedAccounts
+    $rec = Get-SavedAccount -Name $State.Account.Name
+    if (-not $rec) { $rec = New-AccountRecord -Name $State.Account.Name; $rec.Credential = $State.Account.Credential; $script:Accounts = @(@($script:Accounts | Where-Object { $_ }) + @($rec)) }
+    $groups = @(for ($i = 0; $i -lt $State.GroupList.Items.Count; $i++) { if ($State.GroupList.GetItemChecked($i)) { $State.GroupKeys[$i] } })
+    $domains = @(for ($i = 0; $i -lt $State.DomainList.Items.Count; $i++) { if ($State.DomainList.GetItemChecked($i)) { $State.DomainKeys[$i] } })
+    $servers = @($State.ServerList.Items | ForEach-Object { [string]$_ })
+    $taken = @(Set-AccountTargets -Account $rec -Groups $groups -Domains $domains -Servers $servers -Every:([bool]$State.Every.Checked) -Replace)
+    $saved = Save-AccountsList
+    $for = Get-AccountTargetText -Account $rec -Max 12
+    Write-PatchLog ("Account {0} assigned by {1}: {2}{3}{4}" -f $rec.Name, "$env:USERDOMAIN\$env:USERNAME", $(if ($for) { $for } else { 'nothing' }), $(if ($taken.Count -gt 0) { ' - taken from another account: ' + ($taken -join '; ') } else { '' }), $(if ($saved) { '' } else { ' (kept in this window only: the list could not be saved)' })) 'INFO'
+    return $true
+}
+
+function Show-AccountAssignDialog {
+    # $true when OK saved what the account is for
+    param($Account, $Owner = $null)
+    $ticked = @(); try { $ticked = @(Get-CheckedServers) } catch { }
+    $st = New-AccountAssignForm -Account $Account -Ticked $ticked
+    try {
+        $answer = $(if ($Owner) { $st.Form.ShowDialog($Owner) } else { $st.Form.ShowDialog() })
+        if ($answer -ne 'OK') { return $false }
+        return (Save-AccountAssignForm -State $st)
+    } finally { $st.Form.Dispose() }
+}
+
+function Show-AccountsWindow {
+    $st = New-AccountsForm
+    try { [void]$st.Form.ShowDialog($script:Gui['Form']) } finally { $st.Form.Dispose() }
+}
+
+# ---------------------------------------------------------------------
+#  THE ACCOUNT WINDOW - an account and its password, asked in a window of the toolkit
+# ---------------------------------------------------------------------
+#  An account is asked for in a window of the toolkit, not with the credential dialog of Windows (Get-Credential).
+#  That dialog is no window of the toolkit: it can open behind the window that asked (finding R-24).  The toolkit's
+#  own window stands in front of the window that asked, that window waits for it, and it cannot be taken for the
+#  prompt of another program.
+#  The password goes from its box into protected memory (a SecureString) by way of memory of Windows that is wiped
+#  afterwards; it is never a text of PowerShell, and the box is emptied before the window goes.
+$script:AccountPromptCalls = $null     # SendMessageW of Windows, as a type made in memory (Get-AccountPromptCalls)
+$script:AccountPromptNoCalls = ''      # why it cannot be made on this computer, once that is known
+
+function Get-AccountPromptCalls {
+    # SendMessageW of Windows (user32.dll) as a type made in memory - no compiler runs and no file is written.  With it
+    # the password box is read and emptied without its content becoming a text of PowerShell.  $null when the type
+    # cannot be made on this computer - said once in the log; the box is then read as text.
+    if ($script:AccountPromptCalls) { return $script:AccountPromptCalls }
+    if ($script:AccountPromptNoCalls) { return $null }
+    try {
+        $made = [AppDomain]::CurrentDomain.DefineDynamicAssembly((New-Object System.Reflection.AssemblyName('ToolkitWindowCalls')), [System.Reflection.Emit.AssemblyBuilderAccess]::Run)
+        $type = $made.DefineDynamicModule('ToolkitWindowCalls').DefineType('ToolkitWindowCalls', [System.Reflection.TypeAttributes]'Public, Class, Sealed, Abstract')
+        $import = [System.Runtime.InteropServices.DllImportAttribute]
+        $fields = [System.Reflection.FieldInfo[]]@($import.GetField('CharSet'), $import.GetField('ExactSpelling'))
+        $values = [object[]]@([System.Runtime.InteropServices.CharSet]::Unicode, $true)
+        $method = $type.DefineMethod('SendMessageW', [System.Reflection.MethodAttributes]'Public, Static, PinvokeImpl', [IntPtr], [type[]]@([IntPtr], [uint32], [IntPtr], [IntPtr]))
+        $method.SetCustomAttribute((New-Object System.Reflection.Emit.CustomAttributeBuilder($import.GetConstructor([type[]]@([string])), [object[]]@('user32.dll'), $fields, $values)))
+        $script:AccountPromptCalls = $type.CreateType()
+    } catch {
+        $script:AccountPromptNoCalls = Get-ShortError $_
+        Write-PatchLog ("The account window reads its password box as text on this computer: the call of Windows for it cannot be had ({0})" -f $script:AccountPromptNoCalls) 'WARN'
+        return $null
+    }
+    return $script:AccountPromptCalls
+}
+
+function Clear-AccountPromptBox {
+    # Empties the password box without its content being read
+    param($Box)
+    if (-not $Box -or $Box.IsDisposed) { return }
+    $calls = Get-AccountPromptCalls
+    if ($calls -and $Box.IsHandleCreated) {
+        $empty = [System.Runtime.InteropServices.Marshal]::StringToHGlobalUni('')
+        try { $null = $calls::SendMessageW($Box.Handle, [uint32]0x000C, [IntPtr]::Zero, $empty) }   # WM_SETTEXT
+        finally { [System.Runtime.InteropServices.Marshal]::FreeHGlobal($empty) }
+    } else { $Box.Text = '' }
+}
+
+function Read-AccountPromptPassword {
+    # What is typed in the password box, as a SecureString - and the box emptied.  Windows copies the characters into
+    # memory of its own, the SecureString is made from that memory, and the memory is wiped: the password is at no
+    # time a text of PowerShell.  $null when the box is empty.
+    param($Box)
+    $secure = $null
+    $calls = Get-AccountPromptCalls
+    if ($calls -and $Box.IsHandleCreated) {
+        $marshal = [System.Runtime.InteropServices.Marshal]
+        $n = [int]$calls::SendMessageW($Box.Handle, [uint32]0x000E, [IntPtr]::Zero, [IntPtr]::Zero)          # WM_GETTEXTLENGTH
+        if ($n -gt 0) {
+            $size = ($n + 1) * 2
+            $buf = $marshal::AllocHGlobal($size)
+            try {
+                for ($i = 0; $i -lt $size; $i += 2) { $marshal::WriteInt16($buf, $i, [int16]0) }
+                $got = [int]$calls::SendMessageW($Box.Handle, [uint32]0x000D, [IntPtr]($n + 1), $buf)        # WM_GETTEXT
+                if ($got -gt 0) { $secure = [System.Security.SecureString].GetConstructor([type[]]@([char].MakePointerType(), [int])).Invoke([object[]]@($buf, $got)) }
+            } finally {
+                for ($i = 0; $i -lt $size; $i += 2) { $marshal::WriteInt16($buf, $i, [int16]0) }
+                $marshal::FreeHGlobal($buf)
+            }
+        }
+    } else {
+        # the call of Windows cannot be had here (said in the log), or the box has no window yet
+        $typed = [string]$Box.Text
+        if ($typed.Length -gt 0) { $secure = New-Object System.Security.SecureString; foreach ($ch in $typed.ToCharArray()) { $secure.AppendChar($ch) } }
+    }
+    Clear-AccountPromptBox -Box $Box
+    if ($secure) { $secure.MakeReadOnly() }
+    return $secure
+}
+
+function Get-AccountPromptProblem {
+    # Why OK cannot take what the account window holds - '' when it can.  A name is needed: the domain offered, left
+    # as it was ("CORP\"), is no account.
+    param([string]$Name = '', [bool]$HasPassword = $false)
+    $n = ([string]$Name).Trim()
+    if (-not $n -or $n -match '^[\\@]' -or $n -match '[\\@]$') { return 'Give the account by its name: DOMAIN\name or name@domain.' }
+    if (-not $HasPassword) { return 'Type the password.' }
+    return ''
+}
+
+function New-AccountPromptForm {
+    # The account window.  -Reason: what the account is asked for, said on top.  -UserName: what the Account box starts
+    # with ("CORP\").  -Fixed: the name is given and cannot be changed (the password of an account of the list).
+    # OK takes a name and a password, or says what is missing.  Returns its state: Form, What, Name, Password, Problem,
+    # OK, Cancel, Credential (a PSCredential once OK took it).
+    param([string]$Reason = '', [string]$UserName = '', [switch]$Fixed)
+    $dlg = New-ToolkitDialogForm
+    $dlg.Text = 'Account and password'
+    $dlg.StartPosition = 'CenterParent'; $dlg.FormBorderStyle = 'FixedDialog'; $dlg.MaximizeBox = $false; $dlg.MinimizeBox = $false; $dlg.ShowInTaskbar = $false
+    $dlg.Font = New-Object System.Drawing.Font('Segoe UI', 9)
+    $wide = 508
+    $what = New-Object System.Windows.Forms.Label
+    $said = ([string]$Reason).Trim(); if ($said) { $said = $said.Substring(0, 1).ToUpperInvariant() + $said.Substring(1) }
+    $what.Text = $said; $what.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
+    $what.Location = New-Object System.Drawing.Point(16, 14)
+    $what.Size = New-Object System.Drawing.Size($wide, ([Math]::Max(18, [System.Windows.Forms.TextRenderer]::MeasureText($said, $what.Font, (New-Object System.Drawing.Size($wide, 0)), [System.Windows.Forms.TextFormatFlags]::WordBreak).Height + 2)))
+    $y = $what.Bottom + 12
+    $labels = @()
+    foreach ($row in @(@('Account', $y), @('Password', ($y + 34)))) {
+        $l = New-Object System.Windows.Forms.Label; $l.Text = [string]$row[0]; $l.Location = New-Object System.Drawing.Point(16, ([int]$row[1] + 3)); $l.AutoSize = $true; $labels += $l
+    }
+    $name = New-Object System.Windows.Forms.TextBox
+    $name.Location = New-Object System.Drawing.Point(110, $y); $name.Size = New-Object System.Drawing.Size(($wide - 94), 23); $name.MaxLength = 513; $name.TabIndex = 0
+    $name.Text = [string]$UserName
+    if ($Fixed) { $name.ReadOnly = $true; $name.TabStop = $false }
+    $pass = New-Object System.Windows.Forms.TextBox
+    $pass.Location = New-Object System.Drawing.Point(110, ($y + 34)); $pass.Size = New-Object System.Drawing.Size(($wide - 94), 23); $pass.MaxLength = 256; $pass.TabIndex = 1
+    $pass.UseSystemPasswordChar = $true
+    $note = New-Object System.Windows.Forms.Label
+    $note.Text = 'Kept in memory only and never written to disk: closing the toolkit forgets it.'
+    $note.Location = New-Object System.Drawing.Point(16, ($y + 72)); $note.AutoSize = $true; $note.ForeColor = 'DimGray'
+    $problem = New-Object System.Windows.Forms.Label
+    $problem.Location = New-Object System.Drawing.Point(16, ($y + 96)); $problem.Size = New-Object System.Drawing.Size($wide, 18); $problem.ForeColor = 'Firebrick'
+    $dlg.ClientSize = New-Object System.Drawing.Size(($wide + 32), ($y + 96 + 26 + 44))
+    $dlg.Controls.AddRange(@(@($what) + $labels + @($name, $pass, $note, $problem)))
+    $bar = New-DialogButtonBar -Dialog $dlg -Buttons @(@{ Text = 'OK'; Width = 90; Colour = 'LightGreen' }, @{ Text = 'Cancel'; Result = 'Cancel'; Width = 90 })
+    $dlg.AcceptButton = $bar.Buttons[0]; $dlg.CancelButton = $bar.Buttons[1]
+    $state = @{ Form = $dlg; What = $what; Name = $name; Password = $pass; Problem = $problem; OK = $bar.Buttons[0]; Cancel = $bar.Buttons[1]; Credential = $null }
+    $dlg.Tag = $state
+    $bar.Buttons[0].Add_Click({
+        $st = $this.FindForm().Tag
+        $st.Problem.Text = Get-AccountPromptProblem -Name $st.Name.Text -HasPassword ($st.Password.TextLength -gt 0)
+        if ($st.Problem.Text) { if ($st.Problem.Text -like '*password*') { $null = $st.Password.Focus() } else { $null = $st.Name.Focus() }; return }
+        $secure = Read-AccountPromptPassword -Box $st.Password
+        if (-not $secure) { $st.Problem.Text = Get-AccountPromptProblem -Name $st.Name.Text; return }
+        $st.Credential = New-Object System.Management.Automation.PSCredential(([string]$st.Name.Text).Trim(), $secure)
+        $st.Form.DialogResult = [System.Windows.Forms.DialogResult]::OK
+    })
+    $dlg.Add_Shown({
+        $st = $this.Tag
+        if ($st.Name.ReadOnly) { $null = $st.Password.Focus() } else { $null = $st.Name.Focus(); $st.Name.SelectionStart = $st.Name.TextLength; $st.Name.SelectionLength = 0 }
+        $this.Activate()
+    })
+    # what OK said is taken back as soon as something is typed (the handlers do not read what)
+    $name.Add_TextChanged({ $f = $this.FindForm(); if ($f -and $f.Tag) { $f.Tag.Problem.Text = '' } })
+    $pass.Add_TextChanged({ $f = $this.FindForm(); if ($f -and $f.Tag) { $f.Tag.Problem.Text = '' } })
+    # closed without OK: what was typed goes with the window, unread
+    $dlg.Add_FormClosing({ $st = $this.Tag; if ($st) { Clear-AccountPromptBox -Box $st.Password } })
+    return $state
+}
+
+function Show-AccountPrompt {
+    # The account window, in front of the window that asked (-Owner), which waits for it.  Returns a PSCredential, or
+    # $null when the window was closed without OK.
+    param([string]$Reason = '', [string]$UserName = '', [switch]$Fixed, $Owner = $null)
+    $st = New-AccountPromptForm -Reason $Reason -UserName $UserName -Fixed:$Fixed
+    try {
+        $answer = $(if ($Owner) { $st.Form.ShowDialog($Owner) } else { $st.Form.ShowDialog() })
+        if ($answer -ne 'OK') { return $null }
+        return $st.Credential
+    } finally { $st.Form.Dispose() }
 }
 
 function Import-ResultsFilesDialog {
@@ -311,7 +834,7 @@ function New-ServerCopyDialog {
     # makes one folder per server, state\server-copies\<server>-local-winrm\, afresh (New-ServerCopies) and Explorer opens on
     # the parent.  The paths are not checked here: they are the server's.
     if (-not (Test-GuiDialogAllowed -What 'Copy for a server')) { return }
-    # the ticked servers among those marked "winrm: no"; nothing ticked = every marked server (owner's ask, 2026-11-06)
+    # the ticked servers among those marked "winrm: no"; nothing ticked = every marked server
     $ticked = @(Get-CheckedServers)
     $servers = @(Get-RemoteDisabledServers)
     if ($ticked.Count -gt 0) {
@@ -427,7 +950,7 @@ function Get-PatchingHelpHtml {
         @{ Colour = 'honeydew';     CellColours = @{ 2 = 'lightcoral' }; Cells = @('server-e', 'Group-3', '2026-10-29 08:10', 'self-check', '2022 Std', '20348.5761', 'no (PFRO only, ignored)', '4.9', '58.4', '', 'Running (Auto)', 'KB5126655 (2026-10-14)', 'Installed', 'FS', '2') })
     $rows = New-HelpTable -TrellixRows -Headers @('Row colour', 'It means', 'Next step') -Rows @(
         @((Get-HelpSwatch 'white' 'White'), 'Not asked yet in this session - or checked, with nothing READY and not every KB installed: the KB cells say why (blocked, by hand, not applicable).', 'Not asked yet: tick it and press "Check status (ticked)", or press "Check status (all shown)". Checked: read the KB cells.'),
-        @((Get-HelpSwatch 'lightgray' 'Grey'), 'WinRM gave no answer or refused the login. Hover the row for the reason; it is in the log too.', 'Press "Test WinRM port (ticked) on ticked". No answer = network, firewall or the WinRM service. Answers but "Access is denied" = set credentials with an admin account. Kerberos errors = use the FQDN in the group file.'),
+        @((Get-HelpSwatch 'lightgray' 'Grey'), 'WinRM gave no answer or refused the login. Hover the row for the reason; it is in the log too.', 'Press "Test WinRM port (ticked)". No answer = network, firewall or the WinRM service. Answers but "Access is denied" = enter an administrator''s account at the prompt that follows (Accounts... assigns one too). Kerberos errors = use the FQDN in the group file; a server of another forest asks for an account of its own domain.'),
         @((Get-HelpSwatch 'mistyrose' 'Pink'), 'A reboot is pending, so every KB shows "Blocked: reboot": an install on top of a pending reboot fails with 0x800F0922.', 'Reboot the server in a change window ("Reboot (ticked)"), then check status again.'),
         @((Get-HelpSwatch 'lemonchiffon' 'Yellow'), 'At least one patch file is READY: not installed yet and nothing blocks it.', 'Tick the server and the file(s) in the patch list, press PATCH IT!.'),
         @((Get-HelpSwatch 'honeydew' 'Green'), 'Every file the tool can install is already on this server.', 'Nothing. The Build column confirms the level.'),
@@ -449,13 +972,13 @@ function Get-PatchingHelpHtml {
         @((Get-HelpCell '68.2'), 'Up (d): days since the last boot.'),
         @((Get-HelpCell '51.7'), 'Free C: GB: free space on the system drive. Red text = below WarnFreeGB; below MinFreeGB the install is refused ("Blocked: disk").'),
         @((Get-HelpCell 'Update now, Update on reboot'), 'Solidcore: what "sadmin status" on the server says - the Trellix Solidcore (Application Control) mode now and the mode on reboot. Empty = not on the server. "ENFORCING" or "could not be read" = every KB shows "Blocked: Solidcore" and the reboot button asks separately: an update applied while the Solidifier is Enabled at the boot is rolled back (poqexec.exe is denied). The tool reads the mode, never changes it - the Update Mode task in ePO does.'),
-        @((Get-HelpCell 'STOPPED (Disabled)' 'navajowhite'), 'Trellix Agent: the two ePO agent services, masvc "Trellix Agent Service" and macmnsvc "Trellix Agent Common Services". "Running (Auto)" is the normal state. "STOPPED (Disabled)" in orange is what the tool sets before an install (the box above PATCH IT!, ticked by default - the field test saw installs fail and roll back with the agent running) and what a scan warns about: ePO hears nothing from the server until "Start Trellix Agent (ticked)" sets them to Automatic and starts them again. "MIXED: ..." names each service and its state. Empty = not on the server.'),
+        @((Get-HelpCell 'STOPPED (Disabled)' 'navajowhite'), 'Trellix Agent: the two ePO agent services, masvc "Trellix Agent Service" and macmnsvc "Trellix Agent Common Services". "Running (Auto)" is the normal state. "STOPPED (Disabled)" in orange is what the tool sets before an install where the box above PATCH IT! is ticked (the field test saw installs fail and roll back with the agent running) and what a scan warns about: ePO hears nothing from the server until "Start Trellix Agent (ticked)" sets them to Automatic and starts them again. "MIXED: ..." names each service and its state. Empty = not on the server.'),
         @((Get-HelpCell 'KB5126655 + KB5126654 (2026-10-14)'), 'Newest hotfixes (same day): every Get-HotFix entry from the most recent install date. The cumulative update and the .NET cumulative update usually land on the same day, so two KBs here is normal.'),
         @((Get-HelpCell 'READY' 'lemonchiffon'), ('One column per file in the patches folder (here {0}): the verdict for that file on that server - every value is in the next table.' -f $kb)),
         @((Get-HelpCell 'IIS, SQL, .NET 4.8.1'), 'Roles: filled by every status check (the inventory rides along) - the roles and features that matter for patching plus the .NET Framework line.'),
         @((Get-HelpCell '2'), ('Software behind: how many products on this server are Behind, Stale, Ageing or End of life in the software grid underneath (also needs Inventory). A product the catalogue does not know counts as Stale after {0} months and Ageing after {1}.' -f $script:Config.UnknownStaleMonths, $script:Config.UnknownAgeingMonths)))) }
 
-    # ---- 3. every KB cell value, in the order Get-PatchVerdict decides them ----
+    # ---- 3. every KB cell value ----
     $sections += @{ Heading = ('KB columns: every cell value (one column per patch file, here {0})' -f $kb); Note = 'The grid cell and the PATCH IT! pre-flight come from the same function (Get-PatchVerdict in lib\04-Patches.ps1), so the grid never promises what the install refuses.'; Html = (New-HelpTable -Headers @('Cell', 'It means', 'Next step') -Rows @(
         @((Get-HelpCell 'not checked'), 'No status yet.', 'Check status.'),
         @((Get-HelpCell '?' 'lightgray'), 'The server could not be reached, so nothing is known.', 'Fix the WinRM problem (grey row).'),
@@ -493,20 +1016,20 @@ function Get-PatchingHelpHtml {
     # ---- 5. the buttons ----
     $sections += @{ Heading = 'The buttons'; Note = ('Blue asks the servers (read-only). {0} change a server; STAGE ONLY (steel blue) copies files onto the servers without installing; green saves on this PC; grey works on this PC only.' -f $(if (Test-TrellixInUse) { 'Red, khaki and the two wheat-coloured Trellix Agent buttons' } else { 'Red and khaki' })); Html = (New-HelpTable -TrellixRows -Headers @('Button', 'What it does', 'During an install') -Rows @(
         @((Get-HelpButton 'Reload lists + patches'), 'Re-reads the group files (*.txt) and the patches folders; the columns follow.', 'locked'),
-        @((Get-HelpButton 'Check status (ticked)' 'lightskyblue'), 'Asks the ticked servers over WinRM for build, reboot flags, hotfixes, free disk and servicing state, then fills their rows - and the inventory too while the box next to it is ticked.', 'works'),
+        @((Get-HelpButton 'Check status (ticked)' 'lightskyblue'), 'Asks the ticked servers over WinRM for build, reboot flags, hotfixes, free disk and servicing state, then fills their rows - and the inventory with them.', 'works'),
         @((Get-HelpButton 'Check status (all shown)' 'lightskyblue'), 'The same for every row in the list.', 'works'),
         @((Get-HelpButton 'Clear saved data (ticked)'), 'Forgets everything held on this PC for the ticked servers: every console''s results and the state\servers\<server>.xml file. The servers themselves are not touched; the next check fills the rows again. (Every status check also reads products, roles, features, .NET, SQL, Exchange, services and tasks: the Roles and Software behind columns and the software grid underneath.)', 'locked'),
-        @(((Get-HelpButton 'Set credentials') + ' ' + (Get-HelpButton 'Clear credentials')), 'Stores an admin account for this session only (never written to disk) / forgets it.', 'locked'),
-        @((Get-HelpButton 'STAGE ONLY  (ticked)' 'lightsteelblue'), 'Before the window: copies the ticked patch files to C:\PatchStaging on the ticked servers (one at a time, in slices, SHA256 verified) and nothing else. Skips servers where the file is installed, cannot apply or would not fit; copies where only a reboot, servicing or the Solidcore mode blocks the install for now. Recorded per the Settings tab (''OS patch stage'': not recorded by default). The cells then say READY (staged).', 'locked'),
+        @((Get-HelpButton 'Accounts...'), 'The accounts the servers are asked with instead of your login - a list of your own. Add account... asks for one, with its password, in a window of its own; Assign... gives it group files, domains, servers by name - typed into its Server box, or the ones ticked on this tab - or every other server. Each of these belongs to one account, and a server takes the most particular: the account assigned to it, to its domain, to its group file, to every other server, else your login. An account logs on to one of its servers first: refused there - a wrong password, or not an administrator on it - it is used no more until its password is entered again, so a mistyped password cannot lock it out. A server that refuses your login is offered a prompt for itself alone. The list keeps the names; the passwords stay in memory, and closing the toolkit forgets them.', 'locked'),
+        @((Get-HelpButton 'STAGE ONLY  (ticked)' 'lightsteelblue'), 'Before the window: copies the ticked patch files to C:\WinRMToolkit on the ticked servers (one at a time, in slices, SHA256 verified) and nothing else. Skips servers where the file is installed, cannot apply or would not fit; copies where only a reboot, servicing or the Solidcore mode blocks the install for now. Recorded per the Settings tab (''OS patch stage'': not recorded by default). The cells then say READY (staged).', 'locked'),
         @((Get-HelpButton 'PATCH IT!  (ticked KBs, ticked servers)' 'tomato'), ('Pre-flight (the verdicts above), the plan, the change record (ticket or change number, approver, window), the pre-action confirmations of the Settings tab ' + $(if (Test-TrellixInUse) { '(VMware snapshot, Trellix ...)' } else { '(VMware snapshot ...)' }) + ', then the copy to one server at a time; each server installs (DISM /Add-Package) as a SYSTEM task the moment its copy is verified, so the installs overlap.'), 'locked (one run at a time)'),
         @((Get-HelpCell 'Auto-check status every 45 s'), 'The box and the seconds field above PATCH IT!. Ticked: after the launch the tool asks the installing servers at that interval (change it any time) and records each result as it lands; the status bar shows "Let the servers go" to stop watching. Unticked, now or later: the servers install on their own as SYSTEM tasks, their rows turn cyan and say INSTALLING, and "Check status" records the results whenever you come back - also after restarting the tool. Ticked again: the servers still INSTALLING are watched again (after the action running now, if one is). A failed or unknown result offers "Analyse a failure" at once.', 'works'),
         @(('<span class="btn">&#9745; Stop the Trellix Agent services first</span>'), 'A tick box above PATCH IT!, off by default (StopTrellixAgentForInstall on the Settings tab; tick it where the agent blocks installs). Ticked: right after the second status check, PATCH IT! sets the two Trellix Agent services (masvc, macmnsvc) to Disabled and stops them on each server, under the install''s change record, before anything is copied - the field test (October 2026) saw the install fail and roll back with the agent running. A server where that fails is not installed (the result says why); untick the box to install with the agent running. The Trellix Agent column then shows STOPPED (Disabled) in orange until the agent is started again.', 'locked'),
-        @(((Get-HelpButton 'Start Trellix Agent (ticked)' 'wheat') + ' ' + (Get-HelpButton 'Stop Trellix Agent (ticked)' 'wheat')), 'The two agent services on the ticked servers by hand: Start = Automatic and running (after the patching and the reboot - the agent reports to ePO again), Stop = Disabled and stopped. Fresh status first; servers without the agent or already in that state are skipped; one Yes/No naming the servers (No is the default); the change record of ''Trellix Agent services'' (a change record or a maintenance activity by default, Settings tab); then a fresh status. Start is refused while an OS patch run is still open on the server. Each server keeps its own record (Application event 940, C:\PatchStaging\change-log.txt).', 'locked'),
-        @((Get-HelpButton 'Reboot (ticked)' 'khaki'),('Asks, records the change, then restarts the ticked servers. Use it for pink rows and after an install that asks for it - one reboot also finishes a software update from the Software tab. Afterwards the row says "restarting": the tool looks for WinRM on the server from 20 s on and runs the status check itself when it is back; the log says what the restart left.' + $(if (Test-TrellixInUse) { ' A server whose Trellix Agent services are disabled is named in the log: start them when it is back.' } else { '' })), 'locked'),
-        @((Get-HelpButton 'Change log'), 'changes\change-log.csv: one row per server per action (approved, aborted, each result) with the change reference. Each server keeps the same record in its Application log and C:\PatchStaging\change-log.txt.', 'works'),
+        @(((Get-HelpButton 'Start Trellix Agent (ticked)' 'wheat') + ' ' + (Get-HelpButton 'Stop Trellix Agent (ticked)' 'wheat')), 'The two agent services on the ticked servers by hand: Start = Automatic and running (after the patching and the reboot - the agent reports to ePO again), Stop = Disabled and stopped. Fresh status first; servers without the agent or already in that state are skipped; one Yes/No naming the servers (No is the default); the change record of ''Trellix Agent services'' (a change record or a maintenance activity by default, Settings tab); then a fresh status. Start is refused while an OS patch run is still open on the server. Each server keeps its own record (Application event 940, C:\WinRMToolkit\change-log.txt).', 'locked'),
+        @((Get-HelpButton 'Reboot (ticked)' 'khaki'),('Asks, records the change, then restarts the ticked servers. Use it for pink rows and after an install that asks for it - one reboot also finishes a software update from the Software tab. Afterwards the row says "restarting": the tool looks for WinRM on the server from 20 s on and runs the status check itself when it is back; the log says what the restart left. After the change record the servers are asked who is logged on (quser, read-only): nobody = on with the reboot; otherwise a window lists the console and Remote Desktop sessions with three buttons - Message, reboot in 60 s (the message, offered with the change in it, goes to every session on those servers and their restart begins 60 s later; a server nobody is on restarts as always), Reboot now (as always, no message) and Abort (no reboot; the change log says so).' + $(if (Test-TrellixInUse) { ' A server whose Trellix Agent services are disabled is named in the log: start them when it is back.' } else { '' })), 'locked'),
+        @((Get-HelpButton 'Change log'), 'changes\change-log.csv: one row per server per action (approved, aborted, each result) with the change reference. Each server keeps the same record in its Application log and C:\WinRMToolkit\change-log.txt.', 'works'),
         @((Get-HelpButton 'Test WinRM port (ticked)' 'lightskyblue'), ('A WinRM call to port {0} without credentials - separates network, firewall and certificate problems from login problems.' -f (Get-WinRMPortText)), 'works'),
         @((Get-HelpButton 'Analyse a failure (ticked)' 'lightskyblue'), ('After a failed or rolled-back install: reads the last {0} hours of the server''s own evidence (the tool''s result files and DISM logs, CBS.log, the Setup event log, the Windows Update history, the boot events, the Solidcore log and security-product events) and opens a page that says what the evidence points at, with a timeline. Read-only; the page is also saved in reports\.' -f $script:Config.AnalysisHoursBack), 'works'),
-        @((Get-HelpButton 'Where do I get patches?'), 'The download how-to: update-history page, KB number, Microsoft Update Catalog, sub-folder.', 'works'),
+        @((Get-HelpButton 'Where do I get patches?'), 'The two companion tools for the internet-side PC and the picture of the two sides, with Open companion folder; then the download by hand: update-history page, KB number, Microsoft Update Catalog, sub-folder.', 'works'),
         @(((Get-HelpButton 'Open patches folder') + ' ' + (Get-HelpButton 'Today''s log')), 'Opens the patches folder in Explorer / today''s log in Notepad.', 'works'),
         @(((Get-HelpButton 'Report (HTML + CSV)') + ' ' + (Get-HelpButton 'Open reports folder')), 'Writes reports\Patching-<date>.html and .csv for the rows shown / opens the folder.', 'works'),
         @((Get-HelpButton 'Mark winrm: no (ticked)' 'lightgreen'), 'The small green block at the right end of the toolbar is for servers the toolkit cannot reach over WinRM (a hardened server that refuses remote PowerShell while RDP works). This one writes "; winrm: no" on the ticked servers'' lines in their group files, so every check and action skips them from then on; the WinRM cell says self-check. Ticked servers that all carry the mark already: the mark is taken off.', 'locked'),
@@ -515,7 +1038,7 @@ function Get-PatchingHelpHtml {
 
     $sections += @{ Heading = 'While an install runs'; Lines = @(
         'Every read-only button in every console keeps working: status checks, Health checks, Security audits and reports. Details pages (double-click) open again when the run finishes.',
-        'PATCH IT!, Reboot, Reload and the credential buttons stay locked until the run finishes.',
+        'PATCH IT!, Reboot, Reload and the account buttons stay locked until the run finishes.',
         'A pop-up that a read-only action would open is not shown while the run is watched (a line in the log says so instead), because a pop-up would pause the watch: press the button again afterwards.',
         'While the run is watched, the servers being installed are skipped by the other checks, and their rows keep the run''s state. Reboot (ticked) never reboots a server whose row says INSTALLING.') }
 
@@ -540,7 +1063,7 @@ function Request-PatchWatch {
         $t.Add_Tick({
             $box = $script:Gui['AutoCheckBox']
             if (-not $box -or -not $box.Checked -or $script:Gui['StopOwner'] -eq 'install watch') { $this.Stop(); return }
-            if ($script:Gui['Busy']) { return }
+            if ($script:Gui['Busy'] -or $script:Gui['Loading']) { return }   # a loading box works between its items: the watch would hold it up
             $this.Stop()
             if (@(Get-OpenInstallServers).Count -gt 0) { Start-PatchWatchAction }
         })
@@ -944,12 +1467,13 @@ function New-PatchingConsole {
         if ($script:Gui['Busy']) { Show-BusyOffer 'Busy - the details window is available again when the current action finishes'; return }
         if ($this.SelectedItems.Count -gt 0) { Show-ServerDetails -Name $this.SelectedItems[0].Text }
     })
-    # a rebuild re-ticks hundreds of rows: those events are skipped (PatchRebuilding); a click counts CheckedItems directly
-    $lv.Add_ItemChecked({ if ($script:Gui['PatchRebuilding']) { return }; $script:Gui['CountLabel'].Text = ('{0} server row(s) shown, {1} ticked' -f $this.Items.Count, (Get-CheckedServers).Count); Start-SoftwareGridRefresh })   # servers, as the rebuild counts them: a server in two groups is two rows, one tick
+    # a rebuild re-ticks hundreds of rows: those events are skipped (PatchRebuilding); a click counts the ticked servers (Get-CheckedServers)
+    $lv.Add_ItemChecked({ if ($script:Gui['PatchRebuilding'] -or $script:GridSorting) { return }; $script:Gui['CountLabel'].Text = ('{0} server row(s) shown, {1} ticked' -f $this.Items.Count, (Get-CheckedServers).Count); Start-SoftwareGridRefresh })   # servers, as the rebuild counts them: a server in two groups is two rows, one tick
     $lv.Add_Resize({ Resize-GridFillColumn -Grid $this })
+    Enable-GridSort -Grid $lv   # a click on a heading sorts the rows by that column
     Set-GridTickOnBoxOnly -Grid $lv
     $serverHead = New-GridHeader -Heading 'SERVERS' -Detail '0 server row(s) shown, 0 ticked' -Tip 'Tick with the checkbox; double-click a row for its full page'
-    $split.Panel1.Controls.Add($lv); $split.Panel1.Controls.Add($serverHead.Panel); $lv.BringToFront()   # the heading sits above the grid (a toolbar label was clipped at the default window width)
+    $split.Panel1.Controls.Add($lv); $split.Panel1.Controls.Add($serverHead.Panel); $lv.BringToFront()   # the heading sits above the grid (a label on the toolbar is clipped at the default window width)
     $script:Gui['CountLabel'] = $serverHead.Info
     $script:Gui['ServerList'] = $lv
 
@@ -970,7 +1494,7 @@ function New-PatchingConsole {
     $script:Gui['SoftwareGrid'] = $softGrid; $script:Gui['SoftwareLabel'] = $softHead.Info
 
     # ---- right panel: patches + the big buttons ----
-    # 420 px wide so a patch line ("KB5126655  Windows  584.6 MB  Server 2022") and the folder path fit; AutoScroll
+    # 420 px wide so a patch line ("KB5126655  Windows  584.6 MB  Server 2022") fits; AutoScroll
     # so the lower buttons stay reachable on a small window.
     # A Splitter docked Right, added BEFORE the panel it resizes (WinForms docks the later-added control first,
     # so the panel takes the edge and the splitter sits on the panel's inner side): drag it to resize the panel.
@@ -980,7 +1504,7 @@ function New-PatchingConsole {
     $right = New-Object System.Windows.Forms.Panel
     $right.Dock = 'Right'; $right.Width = 420; $right.Padding = New-Object System.Windows.Forms.Padding(8); $right.AutoScroll = $true
     $tab.Controls.Add($right)
-    $script:Gui['RightPanels'] += $right   # the window's first size shows every control of it (Set-ToolkitStartSize)
+    $script:Gui['RightPanels'] += $right   # the window's first size shows every control of it (Get-ToolkitStartSize)
 
     $lblP = New-Object System.Windows.Forms.Label
     $lblP.Text = 'Patches found in \patches  (tick the ones to install):'; $lblP.Location = New-Object System.Drawing.Point(10, 8); $lblP.AutoSize = $true
@@ -989,22 +1513,18 @@ function New-PatchingConsole {
     $patchList.Location = New-Object System.Drawing.Point(10, 30); $patchList.Size = New-Object System.Drawing.Size(395, 150); $patchList.CheckOnClick = $true; $patchList.HorizontalScrollbar = $true
     $right.Controls.Add($patchList)
     $script:Gui['PatchList'] = $patchList
-    $lblFolder = New-Object System.Windows.Forms.Label
-    $lblFolder.Location = New-Object System.Drawing.Point(10, 184); $lblFolder.Size = New-Object System.Drawing.Size(395, 48); $lblFolder.ForeColor = 'Gray'
-    $right.Controls.Add($lblFolder)
-    $script:Gui['PatchFolderLabel'] = $lblFolder
 
-    $right.Controls.Add((New-GuiButton -Text 'Open patches folder' -X 10 -Y 236 -W 130 -ReadOnly -Tip 'Opens the \patches folder in Explorer' -OnClick {
-        Invoke-GuiAction -Name 'Open patches folder' -ReadOnly -Action { Invoke-Item -LiteralPath $script:Config.PatchFolder } }))
-    $right.Controls.Add((New-GuiButton -Text 'Today''s log' -X 145 -Y 236 -W 90 -ReadOnly -Tip 'Opens logs\Patcher-YYYYMMDD.log in Notepad' -OnClick {
-        Invoke-GuiAction -Name 'Open log' -ReadOnly -Action {
+    $right.Controls.Add((New-GuiButton -Text 'Open patches folder' -X 10 -Y 188 -W 130 -ReadOnly -Tip 'Opens the \patches folder in Explorer' -OnClick {
+        Invoke-GuiAction -Name 'Open patches folder' -NoRepaint -ReadOnly -Action { Invoke-Item -LiteralPath $script:Config.PatchFolder } }))
+    $right.Controls.Add((New-GuiButton -Text 'Today''s log' -X 145 -Y 188 -W 90 -ReadOnly -Tip 'Opens logs\Patcher-YYYYMMDD.log in Notepad' -OnClick {
+        Invoke-GuiAction -Name 'Open log' -NoRepaint -ReadOnly -Action {
             if (-not (Test-Path -LiteralPath (Get-PatchLogPath))) { Write-PatchLog 'Log file created' 'INFO' }
             Start-Process notepad.exe -ArgumentList ('"{0}"' -f (Get-PatchLogPath)) } }))
-    $right.Controls.Add((New-GuiButton -Text 'Where do I get patches?' -X 240 -Y 236 -W 165 -ReadOnly -Tip 'KB number -> Microsoft Update Catalog -> \patches' -OnClick {
+    $right.Controls.Add((New-GuiButton -Text 'Where do I get patches?' -X 240 -Y 188 -W 165 -ReadOnly -Tip 'The companion tools, or by hand from the Microsoft Update Catalog' -OnClick {
         Invoke-GuiAction -Name 'Patch how-to' -ReadOnly -Action {
             if (-not (Test-GuiDialogAllowed 'The how-to window')) { return }
-            $page = New-DetailsHtml -Title 'Where do I get patches?' -Subtitle 'do this on a machine that has internet, then copy the files into the patches sub-folders' -Console 'Patching' -Sections @(@{ Heading = ''; Html = (ConvertTo-HtmlFromNotes -Text $script:PatchHowTo) })
-            Show-DetailsWindow -Title 'Finding and downloading patches' -Html $page } }))
+            $page = New-HowToHtml -Title 'Where do I get patches?' -Subtitle 'on a machine that has internet: the companion tools, or by hand - then the files are carried into the patches sub-folders' -Console 'Patching' -Notes $script:PatchHowTo
+            Show-DetailsWindow -Title 'Finding and downloading patches' -Html $page -Actions @((Get-CompanionFolderAction)) } }))
 
     # after PATCH IT!: keep asking the servers (every N s, N changeable mid-run) or untick and come back later - the runs are
     # tasks on the servers.  The controls are placed after they are on the panel, so their widths (and the display scaling)
@@ -1019,17 +1539,17 @@ function New-PatchingConsole {
     # the window's font first: the panel is not under the form yet while the console is built, and a width measured
     # with the default font is 10 px short of the real one (the box sat on the text)
     foreach ($ctl in @($auto, $every, $everyUnit)) { $ctl.Font = $script:Gui['Form'].Font }
-    $auto.Location = New-Object System.Drawing.Point(10, 288)
-    $every.Location = New-Object System.Drawing.Point(($auto.Left + $auto.PreferredSize.Width + 8), 285)
-    $everyUnit.Location = New-Object System.Drawing.Point(($every.Left + $every.Width + 6), 288)
+    $auto.Location = New-Object System.Drawing.Point(10, 240)
+    $every.Location = New-Object System.Drawing.Point(($auto.Left + $auto.PreferredSize.Width + 8), 237)
+    $everyUnit.Location = New-Object System.Drawing.Point(($every.Left + $every.Width + 6), 240)
     $script:Gui['AutoCheckBox'] = $auto; $script:Gui['AutoCheckEvery'] = $every
     # the Trellix Agent (field test, October 2026): ticked, PATCH IT! sets the two ePO agent services to Disabled and stops
     # them on each server before the install; the two wheat buttons under the Reboot row start or stop them by hand
     $agentBox = New-Object System.Windows.Forms.CheckBox; $agentBox.Text = 'Stop the Trellix Agent services first'; $agentBox.AutoSize = $true; $agentBox.Checked = [bool]$script:Config.StopTrellixAgentForInstall
-    $agentBox.Font = $script:Gui['Form'].Font; $agentBox.Location = New-Object System.Drawing.Point(10, 314)
+    $agentBox.Font = $script:Gui['Form'].Font; $agentBox.Location = New-Object System.Drawing.Point(10, 266)
     $script:Gui['Tips'].SetToolTip($agentBox, 'Ticked: the Trellix Agent services are stopped before the install')
     $right.Controls.Add($agentBox); $script:Gui['TrellixStopBoxPatching'] = $agentBox
-    $btnPatch = New-GuiButton -Text 'PATCH IT!  (ticked KBs, ticked servers)' -X 10 -Y 342 -W 395 -H 50 -Colour 'Tomato' -Tip 'Pre-flight, the plan, the change record, then the confirmations' -OnClick {
+    $btnPatch = New-GuiButton -Text 'PATCH IT!  (ticked KBs, ticked servers)' -X 10 -Y 294 -W 395 -H 50 -Colour 'Tomato' -Tip 'Pre-flight, the plan, the change record, then the confirmations' -OnClick {
         Invoke-GuiAction -Name 'Install' -Action {
             $servers = Get-CheckedServers; $patches = Get-CheckedPatches
             if ($servers.Count -eq 0) { $null = Show-PatcherMessage -Text 'Tick at least one server first.' -Icon 'Warning'; return }
@@ -1045,7 +1565,7 @@ function New-PatchingConsole {
     $btnPatch.Font = New-Object System.Drawing.Font('Segoe UI', 11, [System.Drawing.FontStyle]::Bold)
     $right.Controls.Add($btnPatch)
 
-    $right.Controls.Add((New-GuiButton -Text 'STAGE ONLY  (ticked)' -X 10 -Y 400 -W 195 -H 34 -Colour 'LightSteelBlue' -Tip 'Copies and verifies the ticked patches; nothing is installed' -OnClick {
+    $right.Controls.Add((New-GuiButton -Text 'STAGE ONLY  (ticked)' -X 10 -Y 352 -W 195 -H 34 -Colour 'LightSteelBlue' -Tip 'Copies and verifies the ticked patches; nothing is installed' -OnClick {
         Invoke-GuiAction -Name 'Stage patches' -Action {
             $servers = Get-CheckedServers; $patches = Get-CheckedPatches
             if ($servers.Count -eq 0) { $null = Show-PatcherMessage -Text 'Tick at least one server first.' -Icon 'Warning'; return }
@@ -1054,7 +1574,7 @@ function New-PatchingConsole {
             try { $null = Copy-PatchToServers -ComputerName $servers -Patches $patches } finally { Complete-ServerLocks -Servers $servers -Release }
         }
     }))
-    $right.Controls.Add((New-GuiButton -Text 'Reboot (ticked)' -X 210 -Y 400 -W 195 -H 34 -Colour 'Khaki' -Tip 'Fresh status first; only servers pending a reboot by default' -OnClick {
+    $right.Controls.Add((New-GuiButton -Text 'Reboot (ticked)' -X 210 -Y 352 -W 195 -H 34 -Colour 'Khaki' -Tip 'Fresh status first; only servers pending a reboot by default' -OnClick {
         Invoke-GuiAction -Name 'Reboot' -Action {
             $servers = Get-CheckedServers
             if ($servers.Count -eq 0) { $null = Show-PatcherMessage -Text 'Tick at least one server first.' -Icon 'Warning'; return }
@@ -1062,7 +1582,7 @@ function New-PatchingConsole {
             try { Restart-PatchedServers -ComputerName $servers } finally { Complete-ServerLocks -Servers $servers -Release }   # a reboot opens nothing: where it was sent the lock goes with it, and a lock that was open before stays where it was not sent
         }
     }))
-    $right.Controls.Add((New-GuiButton -Text 'Start Trellix Agent (ticked)' -X 10 -Y 440 -W 195 -H 30 -Colour 'Wheat' -Tip 'Sets masvc and macmnsvc to Automatic and starts them' -OnClick {
+    $right.Controls.Add((New-GuiButton -Text 'Start Trellix Agent (ticked)' -X 10 -Y 392 -W 195 -H 30 -Colour 'Wheat' -Tip 'Sets masvc and macmnsvc to Automatic and starts them' -OnClick {
         Invoke-GuiAction -Name 'Trellix Agent start' -Action {
             $servers = Get-CheckedServers
             if ($servers.Count -eq 0) { $null = Show-PatcherMessage -Text 'Tick at least one server first.' -Icon 'Warning'; return }
@@ -1070,7 +1590,7 @@ function New-PatchingConsole {
             try { $null = Set-TrellixAgentOnServers -ComputerName $servers -Mode start } finally { Complete-ServerLocks -Servers $servers -Release }
         }
     }))
-    $right.Controls.Add((New-GuiButton -Text 'Stop Trellix Agent (ticked)' -X 210 -Y 440 -W 195 -H 30 -Colour 'Wheat' -Tip 'Sets masvc and macmnsvc to Disabled and stops them' -OnClick {
+    $right.Controls.Add((New-GuiButton -Text 'Stop Trellix Agent (ticked)' -X 210 -Y 392 -W 195 -H 30 -Colour 'Wheat' -Tip 'Sets masvc and macmnsvc to Disabled and stops them' -OnClick {
         Invoke-GuiAction -Name 'Trellix Agent stop' -Action {
             $servers = Get-CheckedServers
             if ($servers.Count -eq 0) { $null = Show-PatcherMessage -Text 'Tick at least one server first.' -Icon 'Warning'; return }
@@ -1078,28 +1598,28 @@ function New-PatchingConsole {
             try { $null = Set-TrellixAgentOnServers -ComputerName $servers -Mode stop } finally { Complete-ServerLocks -Servers $servers -Release }
         }
     }))
-    $right.Controls.Add((New-GuiButton -Text 'Test WinRM port (ticked)' -X 10 -Y 476 -W 195 -H 30 -Colour 'LightSkyBlue' -ReadOnly -Tip ('Test-WSMan: is {0} answering? No credentials needed' -f (Get-WinRMPortText)) -OnClick {
+    $right.Controls.Add((New-GuiButton -Text 'Test WinRM port (ticked)' -X 10 -Y 428 -W 195 -H 30 -Colour 'LightSkyBlue' -ReadOnly -Tip ('Test-WSMan: is {0} answering? No credentials needed' -f (Get-WinRMPortText)) -OnClick {
         Invoke-GuiAction -Name 'WinRM test' -ReadOnly -Action {
             $servers = Get-CheckedServers
             if ($servers.Count -eq 0) { Show-GuiNotice 'Tick at least one server first.'; return }
             foreach ($s in $servers) { Test-ServerWinRM -ComputerName $s | Out-Null }
         }
     }))
-    $right.Controls.Add((New-GuiButton -Text 'Analyse a failure (ticked)' -X 210 -Y 476 -W 195 -H 30 -Colour 'LightSkyBlue' -ReadOnly -Tip 'Reads the server''s own logs after a failed install (read-only)' -OnClick {
+    $right.Controls.Add((New-GuiButton -Text 'Analyse a failure (ticked)' -X 210 -Y 428 -W 195 -H 30 -Colour 'LightSkyBlue' -ReadOnly -Tip 'Reads the server''s own logs after a failed install (read-only)' -OnClick {
         Invoke-GuiAction -Name 'Failure analysis' -ReadOnly -Action {
             $servers = Get-CheckedServers
             if ($servers.Count -eq 0) { Show-GuiNotice 'Tick the server(s) whose install failed first.'; return }
             Show-FailureAnalysis -ComputerName $servers
         }
     }))
-    $right.Controls.Add((New-GuiButton -Text 'Report (HTML + CSV)' -X 10 -Y 512 -W 195 -H 30 -ReadOnly -Tip 'Writes reports\Patching-<date>.html and .csv for the servers shown' -OnClick {
-        Invoke-GuiAction -Name 'Patching report' -ReadOnly -Action { Show-ReportDone -Report (Export-PatchingReport) }
+    $right.Controls.Add((New-GuiButton -Text 'Report (HTML + CSV)' -X 10 -Y 464 -W 195 -H 30 -ReadOnly -Tip 'Writes reports\Patching-<date>.html and .csv for the servers shown' -OnClick {
+        Invoke-GuiAction -Name 'Patching report' -NoRepaint -ReadOnly -Action { Show-ReportDone -Report (Export-PatchingReport) }
     }))
-    $right.Controls.Add((New-GuiButton -Text 'Open reports folder' -X 210 -Y 512 -W 195 -H 30 -ReadOnly -OnClick { Invoke-GuiAction -Name 'Open reports folder' -ReadOnly -Action { Open-ReportFolder } }))
+    $right.Controls.Add((New-GuiButton -Text 'Open reports folder' -X 210 -Y 464 -W 195 -H 30 -ReadOnly -OnClick { Invoke-GuiAction -Name 'Open reports folder' -NoRepaint -ReadOnly -Action { Open-ReportFolder } }))
 
-    $right.Controls.Add((New-GuiButton -Text 'Change log' -X 10 -Y 548 -W 195 -H 30 -ReadOnly -Tip 'Every install, removal and reboot with its change record' -OnClick {
-        Invoke-GuiAction -Name 'Change log' -ReadOnly -Action { Show-ChangeLogWindow } }))
-    $right.Controls.Add((New-GuiButton -Text 'Help' -X 210 -Y 548 -W 195 -H 30 -ReadOnly -Tip 'A page with an example of every row colour, column, KB cell and button' -OnClick {
+    $right.Controls.Add((New-GuiButton -Text 'Change log' -X 10 -Y 500 -W 195 -H 30 -ReadOnly -Tip 'Every install, removal and reboot with its change record' -OnClick {
+        Invoke-GuiAction -Name 'Change log' -NoRepaint -ReadOnly -Action { Show-ChangeLogWindow } }))
+    $right.Controls.Add((New-GuiButton -Text 'Help' -X 210 -Y 500 -W 195 -H 30 -ReadOnly -Tip 'A page with an example of every row colour, column, KB cell and button' -OnClick {
         Invoke-GuiAction -Name 'Patching help' -ReadOnly -Action { Show-ConsoleHelp -Console 'Patching' -Html (Get-PatchingHelpHtml) } }))
 
     # no colour key on the panel: the Help page has every colour with an example, the tool tips the rest
@@ -1123,7 +1643,7 @@ function New-PatchingConsole {
             $servers = Get-CheckedServers
             if ($servers.Count -eq 0) { Show-GuiNotice 'Tick at least one server first (or use "Check status (all shown)").'; return }
             Get-ServerStatus -ComputerName $servers | Out-Null
-            Get-ServerInventory -ComputerName $servers | Out-Null   # the inventory always rides along (roles, software, .NET, SQL, Exchange): no tick box since 2026-11-06
+            Get-ServerInventory -ComputerName $servers | Out-Null   # the inventory always rides along (roles, software, .NET, SQL, Exchange)
             Show-TrellixAgentWarning -Servers $servers   # the agent services off on a server: the warning the scan owes
         }
     }))
@@ -1142,17 +1662,20 @@ function New-PatchingConsole {
         Invoke-GuiAction -Name 'Clear saved data' -Action { Clear-ServerResultsDialog } }))
     $toolbar.Controls.Add((New-GuiButton -Text 'Tick all' -X 900 -Y 8 -W 70 -ReadOnly -OnClick { Set-GridChecks -Grid $script:Gui['ServerList'] -Checked $true }))
     $toolbar.Controls.Add((New-GuiButton -Text 'Untick all' -X 975 -Y 8 -W 75 -ReadOnly -OnClick { Set-GridChecks -Grid $script:Gui['ServerList'] -Checked $false }))
-    $toolbar.Controls.Add((New-GuiButton -Text 'Set credentials' -X 1055 -Y 8 -W 105 -Tip 'Only needed if your login is refused' -OnClick { Invoke-GuiAction -Name 'Set credentials' -Action { Get-PatcherCredential -Reason 'alternate account for WinRM' | Out-Null } }))
-    $toolbar.Controls.Add((New-GuiButton -Text 'Clear credentials' -X 1165 -Y 8 -W 115 -OnClick { Invoke-GuiAction -Name 'Clear credentials' -Action { Clear-PatcherCredential } }))
+    # the accounts the servers are asked with (ACCOUNTS, 05-WinRM.ps1): one window to add them, assign them to group files,
+    # domains or servers, and enter their passwords
+    $toolbar.Controls.Add((New-GuiButton -Text 'Accounts...' -X 1055 -Y 8 -W 95 -Tip 'Add accounts, assign them to groups or servers, enter passwords' -OnClick {
+        Invoke-GuiAction -Name 'Accounts' -Action { Show-AccountsWindow } }))
     # servers the hub cannot reach over WinRM (winrm: no): a small block of their own at the end of the row, in the order
-    # of the work - mark them, write the copy they run themselves, take their results in (fits the 1600 px window)
-    $toolbar.Controls.Add((New-GuiButton -Text 'Mark winrm: no (ticked)' -X 1290 -Y 5 -W 255 -H 22 -Colour 'LightGreen' -Tip 'Writes "; winrm: no" on the ticked servers'' lines, or takes it off' -OnClick {
+    # of the work - mark them, write the copy they run themselves, take their results in.  The row ends at 1415 px: it
+    # fits a full-screen window at 125 % on a 1920 px screen
+    $toolbar.Controls.Add((New-GuiButton -Text 'Mark winrm: no (ticked)' -X 1160 -Y 5 -W 255 -H 22 -Colour 'LightGreen' -Tip 'Writes "; winrm: no" on the ticked servers'' lines, or takes it off' -OnClick {
         Invoke-GuiAction -Name 'Mark winrm: no' -Action { Set-RemoteDisabledMarkDialog } }))
-    $toolbar.Controls.Add((New-GuiButton -Text 'Copy for a server' -X 1290 -Y 31 -W 150 -H 22 -Colour 'LightGreen' -Tip 'A ready-to-carry copy of the toolkit per marked server' -OnClick {
+    $toolbar.Controls.Add((New-GuiButton -Text 'Copy for a server' -X 1160 -Y 31 -W 150 -H 22 -Colour 'LightGreen' -Tip 'A ready-to-carry copy of the toolkit per marked server' -OnClick {
         Invoke-GuiAction -Name 'Copy for a server' -Action { New-ServerCopyDialog } }))
-    $toolbar.Controls.Add((New-GuiButton -Text 'Import results' -X 1445 -Y 31 -W 100 -H 22 -Colour 'LightGreen' -Tip 'Takes the results files such copies wrote into every console' -OnClick {
+    $toolbar.Controls.Add((New-GuiButton -Text 'Import results' -X 1315 -Y 31 -W 100 -H 22 -Colour 'LightGreen' -Tip 'Takes the results files such copies wrote into every console' -OnClick {
         Invoke-GuiAction -Name 'Import results' -Action { Import-ResultsFilesDialog } }))
-    # the row count sits above the grid (see the Panel1 block): on the toolbar it was clipped at the default window width
+    # the row count sits above the grid (see the Panel1 block): the toolbar clips it at the default window width
 
     # ---- banner ----
     $banner = New-ConsoleBanner -Tab $tab -Console 'Patching' -Title ("{0}'S PATCH PALACE" -f $script:Config.OperatorName.ToUpper()) -Subtitle (Get-RandomQuip)

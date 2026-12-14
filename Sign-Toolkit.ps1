@@ -10,12 +10,17 @@
 #  signing certificate, then reports each file's signature.
 #
 #  WHAT NEEDS A SIGNATURE (tested under AllSigned, 2026-10-21): the .ps1
-#  files only - the launcher, lib\ and this script.  The
+#  files only - the launcher, lib\, tasks\ and this script.  The
 #  data files (data\*.psd1, read with Import-PowerShellDataFile or the
 #  parser), the JSON files the tool writes and the script blocks it sends
 #  to the servers are not checked by the execution policy.  So the
 #  Software tab can still register packages in data\software-packages.psd1
 #  after signing, and nothing has to be signed on the servers.
+#  The scripts of tasks\ run on servers, as scheduled tasks that Task
+#  Scheduler on the Commands tab puts there.  A task starts its script
+#  from the text of the file, which no execution policy checks; the
+#  scripts are signed with the rest, and the signature goes to the server
+#  with the file.
 #
 #  SIGN LAST: any later edit of a .ps1 breaks its signature (HashMismatch)
 #  and an AllSigned policy refuses that file.  Sign again after every
@@ -32,7 +37,8 @@
 #    powershell.exe -ExecutionPolicy Bypass -File .\Sign-Toolkit.ps1
 #        lists the code-signing certificates you can use
 #    powershell.exe -ExecutionPolicy Bypass -File .\Sign-Toolkit.ps1 -Thumbprint <thumbprint>
-#        signs the tool: the launcher, every lib\*.ps1 and this script
+#        signs the tool: the launcher, every lib\*.ps1, every
+#        tasks\*.ps1 and this script
 #    ... -Thumbprint <thumbprint> -TimestampServer <url of an RFC 3161 timestamp service>
 #        adds a timestamp, so the signatures stay valid after the certificate expires
 #    powershell.exe -ExecutionPolicy Bypass -File .\Sign-Toolkit.ps1 -Check
@@ -78,8 +84,9 @@ function Get-LauncherLibFiles {
 }
 
 function Get-ScriptsToSign {
-    # The tool's own scripts: the launcher, this script and the lib files the launcher loads.  Development scripts (build
-    # and test, kept out of the published tool) and any lib\*.ps1 the launcher does not list are not signed.
+    # The tool's own scripts: the launcher, this script, the lib files the launcher loads and the scripts of tasks\
+    # (Task Scheduler on the Commands tab puts those on servers).  A lib\*.ps1 the launcher does not list is not
+    # signed.
     $files = @(foreach ($name in 'Start-WinRMToolkit.ps1', 'Sign-Toolkit.ps1') { $p = Join-Path $root $name; if (Test-Path -LiteralPath $p) { Get-Item -LiteralPath $p } })
     $lib = Join-Path $root 'lib'
     $listed = @(Get-LauncherLibFiles)
@@ -93,6 +100,8 @@ function Get-ScriptsToSign {
             if ($missing.Count -gt 0) { Write-Host ('Listed by the launcher but missing from lib\: {0}' -f ($missing -join ', ')) -ForegroundColor Yellow }
         } else { Write-Host 'The launcher''s file list could not be read - signing every lib\*.ps1' -ForegroundColor Yellow; $files += $all }
     }
+    $tasks = Join-Path $root 'tasks'
+    if (Test-Path -LiteralPath $tasks) { $files += @(Get-ChildItem -LiteralPath $tasks -Filter '*.ps1' -File) }
     return @($files | Sort-Object FullName)
 }
 

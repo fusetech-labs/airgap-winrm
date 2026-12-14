@@ -96,7 +96,7 @@
 <body>
 <header>
     <h1>SIMPLE COMPANION</h1>
-    <p>Airgap Download Toolkit 1.1, for a PC where PowerShell is restricted or blocked - the versions this site has deployed, where the next ones are published, and a check of every file fetched by hand</p>
+    <p>Airgap Download Toolkit 1.2, for a PC where PowerShell is restricted or blocked - the versions this site has deployed, where the next ones are published, and a check of every file fetched by hand</p>
     <nav class="tabs">
         <button id="tabVersions" class="on">Versions</button>
         <button id="tabSettings">Settings</button>
@@ -140,7 +140,7 @@ Our own agent = 7.2.1 &lt;https://downloads.example.com/agent/&gt; &lt;https://d
         <ul>
             <li>Windows Server: a tick adds the rows of that version - its cumulative update, its .NET Framework updates, the servicing stack for Server 2016 - and taking the tick away removes them.</li>
             <li>.NET Framework: the versions in use on the servers. A server version has a row for each ticked .NET version that exists for it: 4.8 for Server 2016, 4.7.2 and 4.8 for Server 2019, 4.8 and 4.8.1 for Server 2022, 4.8.1 for Server 2025.</li>
-            <li>SQL Server: a row for each version in use, and Management Studio. The Update Catalog lists a version's Cumulative Updates and its Security Updates together: take the Cumulative Update, or the Security Update of the branch the servers are on - CU where a cumulative update has been installed, GDR where only security updates have.</li>
+            <li>SQL Server: a row for each version in use, and Management Studio. The Update Catalog lists a version's Cumulative Updates and its Security Updates together: take the Cumulative Update, or the Security Update of the branch the servers are on - CU where a cumulative update has been installed, GDR where only security updates have. Management Studio from version 21 on has no installer file to carry across: Microsoft's vs_SSMS.exe builds a folder (a layout) on a PC with internet, and the folder is what is carried - the row's Offline layout link has Microsoft's steps.</li>
             <li>Software: the products the page knows. Software of this site: anything else, with the page it is published on and its release notes if it has them.</li>
             <li>A row that holds a version or a note is removed only after a Yes. Nothing reaches the file before Save.</li>
         </ul>
@@ -149,7 +149,7 @@ Our own agent = 7.2.1 &lt;https://downloads.example.com/agent/&gt; &lt;https://d
             <li>The links open the place each product is published: the Microsoft Update Catalog searched for the product, Microsoft's list of every release, the vendor's download page, the release notes.</li>
             <li>The Update Catalog lists every release of the product, the newest first: the top rows are the ones to compare. A month may hold two cumulative updates, the monthly one and a later one that includes it - take the later; leave a row that says Preview or Dynamic Update.</li>
             <li>.NET Framework: a month holds a row for each .NET version and one that names two versions (3.5, 4.8 and 4.8.1). Take the row that names only the version of the row on this page, with or without 3.5; the row that names two holds the files of both. Not every month has a .NET Framework update.</li>
-            <li>Latest at the source is the newest version the source has. Check sources reads it where the vendor lets a page read its list: WinSCP, Wireshark, Notepad++, OpenSSH, Firefox ESR. The Update Catalog, Microsoft Edge, PuTTY, VMware Tools and the others do not let a page read them: open the link and type what it shows.</li>
+            <li>Latest at the source is the newest version the source has. Check sources reads it where the vendor lets a page read its list: WinSCP, Wireshark, Notepad++, OpenSSH, Firefox ESR, 7-Zip. The Update Catalog, Microsoft Edge, PuTTY, VMware Tools and the others do not let a page read them: open the link and type what it shows.</li>
             <li>The Status column compares it with the Deployed column: Up to date, or Update when the source has a newer one. Download with the browser.</li>
             <li>The page reads from the internet only after Check sources or Read from the source, and only those vendors' own lists.</li>
         </ul>
@@ -157,10 +157,11 @@ Our own agent = 7.2.1 &lt;https://downloads.example.com/agent/&gt; &lt;https://d
         <ul>
             <li>Check a file (or drop the file on its row) reads the version of the file and compares it with the Deployed column: Deployed, Newer, Older or Different. The version comes from the file name, and from inside the file as its Properties show it (In the file): the ProductVersion of an .msi - for Microsoft Edge and Google Chrome the version in its Comments - and the Product version of an .exe. Where the name carries no version, the one inside is taken; where the two differ, Use takes the one inside. An update (.msu) carries its KB in its name.</li>
             <li>The SHA256 and SHA1 of the file are worked out in the browser, and compared with what the source says. An Update Catalog file carries the catalogue's SHA1 in its name: the page compares the two by itself (Catalogue SHA1).</li>
-            <li>Published SHA256, for the other files: Read from the source asks the vendor's own list where a page may read it (WinSCP, Wireshark, Notepad++, OpenSSH). Published hashes opens the vendor's list for the rest.</li>
+            <li>Published SHA256, for the other files: Read from the source asks the vendor's own list where a page may read it (WinSCP, Wireshark, Notepad++, OpenSSH, 7-Zip). Published hashes opens the vendor's list for the rest.</li>
             <li>A vendor's list holds many hashes, and the page does the searching: on the list press Ctrl+A and Ctrl+C, then Search the copied list here (the browser asks once whether the page may see what was copied). Or paste the list into the box, or drop the list's file on the box or on the row. The page looks for the SHA256 of the checked file in it and says what the list names beside it: the file, and its version where the list gives one (Microsoft Edge). A hash that differs, or a list without it: Mismatch.</li>
             <li>A .NET Framework file names its .NET version (ndp48, ndp481, ndp472), a SQL Server file its SQL Server version. On the row of another version, or a .NET file on a Windows row, it is a Wrong file.</li>
             <li>The signature cannot be read in a browser. Open the file's Properties, Digital Signatures: the signer must be the one the row names.</li>
+            <li>7-Zip is the exception: its author signs none of its files, and the row says so. The published SHA256 is then the only check - do not carry a 7-Zip file across without a match.</li>
             <li>Set as deployed, after the version is installed everywhere, writes the file's version into the Deployed column. Save keeps it.</li>
             <li>Save CHECKSUMS.txt writes the SHA256 and name of every file checked, to carry across with the files.</li>
         </ul>
@@ -192,7 +193,7 @@ Our own agent = 7.2.1 &lt;https://downloads.example.com/agent/&gt; &lt;https://d
         </div>
     </section>
 </main>
-<footer>Simple Companion 1.1 - Airgap Download Toolkit - Airgap WinRM Toolkit - Copyright Fusetech - products@fusetech.com.au</footer>
+<footer>Simple Companion 1.2 - Airgap Download Toolkit - Airgap WinRM Toolkit - Copyright Fusetech - products@fusetech.com.au</footer>
 <input type="file" id="pickVersions" accept=".txt,text/plain" hidden>
 <input type="file" id="pickFile" hidden>
 <script>
@@ -224,6 +225,8 @@ var DEFAULTS = { builds: ['17763', '20348'], lines: ['4.8', '4.8.1'] };
 //          person, from the link.
 // hashes = where the vendor publishes the SHA256 of its files, as a link ({version}, {file}); hashFrom / hashPattern =
 //          how Read from the source finds the SHA256 of one file there, where the page may read it.
+// signers = who must have signed the files; none where the vendor signs nothing (7-Zip): the published SHA256 is then
+//          the only check, and the row says so.
 var SOFTWARE = [
     { id: 'VMwareTools', name: 'VMware Tools', on: true, page: 'https://packages.vmware.com/tools/releases/latest/windows/x64/', signers: ['VMware', 'Broadcom'],
       notes: 'https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/tools/{major}-{minor}-0/release-notes/vmware-tools-{major}{minor}{patch}-release-notes.html' },
@@ -257,13 +260,18 @@ var SOFTWARE = [
       notes: 'https://www.firefox.com/en-US/firefox/{version}/releasenotes/',
       source: { url: 'https://product-details.mozilla.org/1.0/firefox_versions.json', pattern: '"FIREFOX_ESR":\\s*"(?<version>\\d+\\.\\d+(?:\\.\\d+)?)esr"' },
       hashes: 'https://archive.mozilla.org/pub/firefox/releases/{version}esr/SHA256SUMS' },
+    { id: 'SevenZip', name: '7-Zip', on: false, page: 'https://www.7-zip.org/download.html', signers: [],
+      notes: 'https://www.7-zip.org/history.txt',
+      source: { url: 'https://api.github.com/repos/ip7z/7zip/releases/latest', pattern: '"browser_download_url":\\s*"(?<file>https://github\\.com/ip7z/7zip/releases/download/(?<version>\\d+\\.\\d+)/7z\\d+-x64\\.msi)"' },
+      hashes: 'https://api.github.com/repos/ip7z/7zip/releases/latest', hashFrom: 'github' },
     { id: 'SplunkUF', name: 'Splunk Universal Forwarder', on: true, page: 'https://www.splunk.com/en_us/download/universal-forwarder.html', signers: ['Splunk'],
       notes: 'https://help.splunk.com/en/splunk-enterprise/forward-and-process-data/universal-forwarder-manual/{major}.{minor}/release-notes/fixed-issues',
       hashes: 'https://download.splunk.com/products/universalforwarder/releases/{version}/windows/{file}.sha256' }
 ];
 
 // SQL Server: the page's own rows (the Download Toolkit does not fetch these).  One row a version; the Update Catalog
-// lists its cumulative updates and its security updates together, the newest first.
+// lists its cumulative updates and its security updates together, the newest first.  Management Studio stands with
+// them on the page; it is the Download Toolkit's product SSMS, which fetches Microsoft's installer (vs_SSMS.exe).
 var SQL_VERSIONS = ['2016', '2017', '2019', '2022', '2025'];
 var SQL_UPDATES = 'https://support.microsoft.com/en-us/servicing/sql/kb321185-download-and-install-latest-updates';
 
@@ -299,9 +307,10 @@ function knownProducts() {
                     links: [catalogLink('SQL Server ' + version, 'Take the Cumulative Update, or the Security Update of the branch the servers are on: CU or GDR'),
                             { text: 'Latest updates', href: SQL_UPDATES, tip: 'Microsoft\'s list of the latest update of every SQL Server version' }] });
     });
-    list.push({ id: 'SSMS', kind: 'software', group: 'sql', sql: '', pageOnly: true, on: false, build: '', line: '', name: 'SQL Server Management Studio', signers: MICROSOFT,
+    list.push({ id: 'SSMS', kind: 'software', group: 'sql', sql: '', on: false, build: '', line: '', name: 'SQL Server Management Studio', signers: MICROSOFT,
                 notes: 'https://learn.microsoft.com/en-us/ssms/release-notes',
-                links: [{ text: 'Vendor page', href: 'https://learn.microsoft.com/en-us/ssms/install/install', tip: '' }, { text: 'Release history', href: 'https://learn.microsoft.com/en-us/ssms/release-history', tip: 'Every version, the newest first' }] });
+                links: [{ text: 'Vendor page', href: 'https://learn.microsoft.com/en-us/ssms/install/install', tip: '' }, { text: 'Release history', href: 'https://learn.microsoft.com/en-us/ssms/release-history', tip: 'Every version, the newest first' },
+                        { text: 'Offline layout', href: 'https://learn.microsoft.com/en-us/ssms/install/create-offline', tip: 'Version 21 and later: no installer file, a folder built by vs_SSMS.exe' }] });
     SOFTWARE.forEach(function (s) {
         list.push({ id: s.id, kind: 'software', group: '', sql: '', build: '', line: '', on: s.on, name: s.name, signers: s.signers, notes: s.notes, source: s.source || null,
                     hashes: s.hashes || '', hashFrom: s.hashFrom || '', hashPattern: s.hashPattern || '', links: [{ text: 'Vendor page', href: s.page, tip: '' }] });
@@ -572,6 +581,11 @@ function hashFromText(text, pattern, fileName) {
 }
 
 function hostOf(link) { return String(link).replace(/^https?:\/\//i, '').split(/[/?#]/)[0]; }
+
+function signatureNote(product) {
+    // what the row of a checked file says of its signature where the vendor signs none of its files
+    return product && product.signers.length === 0 ? 'none - the vendor does not sign its files: the published SHA256 is the only check' : '';
+}
 
 function sourceVerdict(deployed, latest) {
     // what is deployed, next to the newest the source has: 'current', 'update' (the source has a newer one), 'ahead', 'different', ''
@@ -1094,7 +1108,8 @@ function renderFacts(entry) {
     nodes.push(publishedMark, publishedNote);
     fact('Published SHA256', nodes);
     showPublished();
-    if (product) { fact('Signer must be', [element('span', { text: product.signers.join(' or ') })], 'The file\'s Properties, Digital Signatures'); }
+    if (product && product.signers.length > 0) { fact('Signer must be', [element('span', { text: product.signers.join(' or ') })], 'The file\'s Properties, Digital Signatures'); }
+    if (product && product.signers.length === 0) { fact('Signature', [element('span', { className: 'warn', text: signatureNote(product) })], 'The file\'s Properties show no Digital Signatures tab'); }
 }
 
 async function checkFile(entry, file) {
