@@ -270,6 +270,9 @@ entries are headed *Download Toolkit*.
   to run in that case.
 - **The log line of Check health counts the errors of the right hours.** It named the hours of the failed-logon
   window beside the count of error events, which has a setting of its own.
+- **Find portals offers a management card as the card when its name carries the name of its host.** A card named
+  `esx01-idrac` or `pve02-ilo` was offered as the console of the host it sits in. The lines of
+  `data\portal-catalogue.psd1` are read from the top, and the management cards now stand first.
 
 ## Download Toolkit [1.2] - 2026-12-13
 

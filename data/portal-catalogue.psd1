@@ -33,6 +33,10 @@
     #               Path.  A host known by a port the readings saw is
     #               ticked when it is offered; one known by its name alone
     #               is for you to tick.  Nothing is sent to a host.
+    #               The lines are read from the top and the first that
+    #               fits is taken.  The management cards stand first: the
+    #               name of a card often carries the name of the host it
+    #               sits in, and that name would fit the line of the host.
     #  For the second tick of the window of "Find portals..." - the one
     #  step that asks a host in no list something: a connection to each of
     #  the ports below and, where one is open, its first page ("GET /", no
@@ -49,7 +53,7 @@
     #  Add your own: a line under Known, Appliances or PageTitles, or a
     #  name under Categories.
     # =================================================================
-    AsOf = '2026-12-11'
+    AsOf = '2026-12-15'
 
     Categories = @('Virtualisation', 'Hardware', 'Storage', 'Backup', 'Security', 'Monitoring', 'Network', 'Directory and identity', 'Databases', 'Applications', 'Vendor support', 'Other')
 
@@ -100,7 +104,10 @@
         @{ SeenPort = 9440; Name = 'Nutanix Prism';                 Category = 'Virtualisation'; Vendor = 'Nutanix' }
         @{ SeenPort = 8006; Name = 'Proxmox VE';                    Category = 'Virtualisation'; Vendor = 'Proxmox' }
         @{ SeenPort = 5601; Name = 'Kibana';                        Category = 'Monitoring';     Vendor = 'Elastic';      Scheme = 'http' }
-        # ---- by the name of the host: virtualisation ----
+        # ---- by the name of the host: the management cards first (esx01-idrac, ilo-pve02 are cards) ----
+        @{ Host = @('ilo-*', '*-ilo', '*-ilo[0-9]*');       Name = 'HPE iLO';                       Category = 'Hardware';       Vendor = 'HPE' }
+        @{ Host = @('idrac-*', '*-idrac', '*-idrac[0-9]*'); Name = 'Dell iDRAC';                    Category = 'Hardware';       Vendor = 'Dell' }
+        # ---- virtualisation ----
         @{ Host = @('*vcsa*', '*vcenter*');                 Name = 'VMware vCenter Server';         Category = 'Virtualisation'; Vendor = 'VMware';  Path = '/ui/' }
         @{ Host = @('esx*', '*-esx*');                      Name = 'VMware ESXi Host Client';       Category = 'Virtualisation'; Vendor = 'VMware';  Path = '/ui/' }
         @{ Host = @('nsx*');                                Name = 'VMware NSX Manager';            Category = 'Virtualisation'; Vendor = 'VMware' }
@@ -110,8 +117,6 @@
         @{ Host = @('prism*');                Port = 9440;  Name = 'Nutanix Prism';                 Category = 'Virtualisation'; Vendor = 'Nutanix' }
         # ---- hardware ----
         @{ Host = @('oneview*', '*-oneview');               Name = 'HPE OneView';                   Category = 'Hardware';       Vendor = 'HPE' }
-        @{ Host = @('ilo-*', '*-ilo', '*-ilo[0-9]*');       Name = 'HPE iLO';                       Category = 'Hardware';       Vendor = 'HPE' }
-        @{ Host = @('idrac-*', '*-idrac', '*-idrac[0-9]*'); Name = 'Dell iDRAC';                    Category = 'Hardware';       Vendor = 'Dell' }
         @{ Host = @('openmanage*');                         Name = 'Dell OpenManage Enterprise';    Category = 'Hardware';       Vendor = 'Dell' }
         # ---- security ----
         @{ Host = @('nessus*');               Port = 8834;  Name = 'Nessus';                        Category = 'Security';       Vendor = 'Tenable' }
