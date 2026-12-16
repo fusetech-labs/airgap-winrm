@@ -18,7 +18,7 @@ and kept in memory. Every change to a server asks for a change record first and 
 | **Security** | An ISM audit: audit policy and local security policy (auditpol, secedit), hardening settings, application control, antivirus and EDR, firewall, LAPS, local administrators, the local users and groups (Guest and the other default accounts, accounts nobody uses, old administrator passwords, who is in the privileged groups), logging, patch timeframes. **ASD Essentials**: the domain each server belongs to, the evidence the audit holds for each action, the audit's own rating of the actions its checks cover, the assessor's ratings and ASD's roll-up - or, switched on the security profile, the Essential Eight view with its maturity target. A **security profile** (classification, framework) plus per-server internet-facing marks on the group-file lines, **tailoring** (recorded risk decisions) and Red / Amber / Green / Grey lights per server and per control. **GPO recommendations**: what Group Policy is missing or sets too weakly, the value today, which GPO to put each setting in, and - checked on each server - whether applying it would break something in use (impact found / check first / no impact found). | No |
 | **Networks** | Network, host and application discovery. How the servers hang together: adapters, subnets and routes, what listens on which port and the software behind it, the connections between the servers and to addresses outside the fleet (added up over the checks), what Windows Firewall lets in on each server, for each listening port the verdict and the rules behind it, and the folders each server shares with the path they are reached by. **Applications**: sets of servers you name, and the candidates the readings give for you to confirm, by tier (web, application, database), each with what links it to the servers outside it - a named one that a server in no named application is linked with is marked to review. **Hosts not in a list**: the servers and workstations the directory and the readings know that no group file names, each asked whether it is online and each with a page of what is known of it, to tick and add to a group or to a new one. A **Network map** in a window of its own - everything, a subnet, a server or an application, each leading to the next by a click, with the hosts in no list drawn in their subnets. A **Migration** view with the facts an assessment of a move asks for - not shown until it is switched on in Settings. | No |
 | **Shared Links** | The team's links to the web consoles of the environment (hypervisor, hardware, storage, backup, security products, vendor support), each with its support details and its licences: how many, until when, where the key is kept - never a password or a key. **Find portals...** offers the web sites and portals the servers host, and the consoles of the hosts in no server list that the Networks console knows - its window can look for those hosts itself. **Remote Desktop** lists every server and starts a session to the one you click, as the account the toolkit has for it. | No. With the second tick of its window, **Find portals...** asks the hosts in no list for their web page; **Remote Desktop** starts the program of Windows, which logs you on to the server |
-| **Commands** | One PowerShell command on the ticked servers, every server's answer underneath - for an investigation, one step at a time. A **cheat sheet** of one-line commands (services, processes, disks, event logs, software, reboots, network, accounts) puts a command in the box with its `<placeholder>` ready to type over. **Task Scheduler...** puts a script of the toolkit on the servers ticked in its own window as a scheduled task; the one that ships sends Windows events to a syslog server. | Only a command that may change one, and a scheduled task deployed, started, stopped or removed: change record and confirmation first |
+| **Commands** | One PowerShell command on the ticked servers, every server's answer underneath - for an investigation, one step at a time. A **cheat sheet** of one-line commands (services, processes, disks, event logs, software, reboots, network, accounts) puts a command in the box with its `<placeholder>` ready to type over. **Task Scheduler...** puts a script of the toolkit on the servers ticked in its own window as a scheduled task: Windows events sent to a syslog server, a daily check of the server by itself whose results the toolkit fetches, or a script of your own at the times you set. | Only a command that may change one, and a scheduled task deployed, started, stopped or removed: change record and confirmation first |
 
 Long button and page names are shortened in this manual: **Report** stands for "Report (HTML + CSV)", **AUDIT** for
 "AUDIT (ticked or all)", **Tailoring** for "Tailoring (risk
@@ -75,7 +75,8 @@ ConstrainedLanguage mode or scripts are blocked. See *The internet side* below.
 | `lib\70-Console-About.ps1` | The About tab: version, GitHub link, this copy, the code signature of every script. |
 | `lib\71-About-Migration.ps1` | The About tab's **Migrate from a previous version...**: the folder of the version before compared with this one step by step, the ticked items copied, what a copy replaces kept, everything that came read again by this version, and - asked first - the folder of a version before 2.5 given up on the servers. See Migrating from a previous version below. |
 | `lib\80-Console-Commands.ps1` | The Commands tab: one command on the ticked servers, the read-only check (`Get-CommandRisk`), the cheat sheet, and the toolkit's own command `Remove-OldToolkitFolder`. |
-| `lib\81-Commands-Tasks.ps1` | The Commands tab's **Task Scheduler...**: a script of `tasks\` put on the servers ticked in its window as a scheduled task that runs as SYSTEM, its settings (`settings\tasks.json`), where it stands on every server, the volume estimate, the connection test, report. See Task Scheduler below. |
+| `lib\81-Commands-Tasks.ps1` | The Commands tab's **Task Scheduler...**: a script of `tasks\` put on the servers ticked in its window as a scheduled task that runs as SYSTEM, its destinations and their settings (`settings\tasks.json`), who sends to which, where it stands on every server, the volume estimate, the connection test, report. See Task Scheduler below. |
+| `lib\82-Commands-TimedTasks.ps1` | Task Scheduler's tasks that run at a time: the **Daily check** - its settings, the checks it is handed, the fetch of its results and how they are taken into the consoles - and the tasks made with **Add task...**: their window, their scripts in `tasks\custom\`, what is refused. See Task Scheduler below. |
 | `lib\90-Console-Networks.ps1` | The Networks tab: its views (servers, subnets, listening ports, connections, outside the fleet, firewall, file shares, hosts not in a list, applications, migration), the application windows, the page of a server, report. |
 | `lib\91-Networks-Reading.ps1` | The Network collector (adapters, routes, listening ports, the open connections and the program behind each, the addresses HTTP.sys answers, the IIS sites, the file shares, Windows Firewall as it is in force), the connections added up over the checks, the model every view of the Networks tab reads, the firewall verdict of a listening port and of one connection, and a server's firewall in a few rows. |
 | `lib\92-Networks-Applications.ps1` | Applications: the sets of servers the administrators named (`settings\applications.json`), the candidates the readings give for confirmation, what links each to the servers outside it and which named ones are to review, tiers, the migration facts and the strategy recorded; the reader and writer of the files the team shares, and of each administrator's list of accounts. |
@@ -83,9 +84,9 @@ ConstrainedLanguage mode or scripts are blocked. See *The internet side* below.
 | `lib\94-Networks-Hosts.ps1` | Hosts that are in no server list: the computer accounts of the directory, the addresses the readings saw and the names DNS has for them, whether each host is online or a stale record, the page of one host, and how ticked hosts are added to a group file or to a new one. |
 | `lib\95-Console-SharedLinks.ps1` | The Shared Links tab: the team's links with their support details and licences (`settings\portals.json`), the table of every link's support details and licences, **Find portals...** (what the servers host, and the consoles of the hosts in no list - with its two ticks, after looking for those hosts, and by the title of the web page each answers with), report. |
 | `lib\96-SharedLinks-RemoteDesktop.ps1` | The **Remote Desktop** view of the Shared Links tab: every server of the group files, a click starts the Remote Desktop program of Windows for it as the account the toolkit has for that server; how the logon is handed to Windows for the start and taken back. |
-| `settings\settings.json` | What the Settings tab saved (only what differs from the defaults); `software-shown.json` beside it, the packages the Software console shows; `applications.json` and `portals.json` beside it, what the team keeps on the Networks and Shared Links tabs; `tasks.json` beside it, the settings of the tasks of Task Scheduler; `accounts\` beside it, each administrator's list of accounts - names only, never a password. Git-ignored. See `settings\README.txt`. |
+| `settings\settings.json` | What the Settings tab saved (only what differs from the defaults); `software-shown.json` beside it, the packages the Software console shows; `applications.json` and `portals.json` beside it, what the team keeps on the Networks and Shared Links tabs; `tasks.json` beside it, the settings of the tasks of Task Scheduler and the tasks made with **Add task...**; `accounts\` beside it, each administrator's list of accounts - names only, never a password. Git-ignored. See `settings\README.txt`. |
 | `data\*.psd1` | The catalogues that replace the internet: known apps, product patches, benign services, agents, SOE configuration points, expected security settings, the ISM catalogue, ASD Essentials and the checks that count for its actions, the Essential Eight maturity levels, the software packages, the Commands cheat sheet, the GPO guidance, the names and roles of ports and programs, the portals known by their program or service, the categories of Windows events the syslog task sends. See `data\README.txt`. |
-| `tasks\*.ps1` | The scripts Task Scheduler puts on servers as scheduled tasks. One ships: `Send-EventsToSyslog.ps1`, Windows events to a syslog server. They run on the servers they are deployed to; the toolkit never runs one itself. See `tasks\README.txt`. |
+| `tasks\*.ps1` | The scripts Task Scheduler puts on servers as scheduled tasks. Three ship: `Send-EventsToSyslog.ps1`, Windows events to a syslog server; `Run-DailyCheck.ps1`, the daily check; `Start-CustomTask.ps1`, which runs a task of your own. `tasks\custom\` holds the scripts of the tasks made with **Add task...** (git-ignored). They run on the servers they are deployed to; the toolkit never runs one itself. See `tasks\README.txt`. |
 | `patches\Windows\`, `patches\DotNet\` | Updates the tool installs (cumulative updates, .NET). See `patches\README.txt`. |
 | `patches\SQL\`, `patches\Exchange\`, `patches\Other\` | Updates the tool detects and reports only ("By hand"). |
 | `patches\update-ratings.json` | What Microsoft says of each Windows cumulative update - the day it was released, how many of the vulnerabilities it fixes are rated critical or reported as exploited - written by the Download Toolkit on the internet side and carried across with the update files. The patch checks of the Security console read it. |
@@ -179,8 +180,8 @@ What was tested (2026-10-21, Windows PowerShell 5.1, execution policy AllSigned)
   policy does not check. Not tested: a server whose application control runs remote sessions in ConstrainedLanguage.
   The remote scripts use .NET and COM calls that ConstrainedLanguage blocks, and signing the files on the operator PC
   does not change a server's language mode.
-* **The scripts of `tasks\`** are signed with the rest and listed on the About tab as loaded *on the servers*: this
-  PC never runs them. A server's task starts one from its text, so the execution policy there does not ask for a
+* **The scripts of `tasks\`**, those of `tasks\custom\` among them, are signed with the rest and listed on the About
+  tab as loaded *on the servers*: this PC never runs them. A server's task starts one from its text, so the execution policy there does not ask for a
   signature. What the signature adds: **Deploy and start** refuses a script that was changed after it was signed.
 
 The About tab lists the signature of every script: who signed it, until when, whether it carries a timestamp, and
@@ -864,7 +865,7 @@ with their thresholds from `lib\01-Config.ps1`:
 | Check | What it reads | Lights |
 |---|---|---|
 | Automatic services running | services with start type Automatic that are not running, minus `data\benign-services.psd1`; for each, whether its program still exists | Red if any; Amber when the only ones are services left behind by an uninstall (the program is gone - remove the service with `sc.exe delete`) |
-| Scheduled tasks succeeded | tasks run within `TaskFailDays` whose last result is not in `TaskOkCodes` | Amber if any |
+| Scheduled tasks succeeded | tasks run within `TaskFailDays` whose last result is not in `TaskOkCodes`; a task that is running is not counted for a start Windows refused because it was already running (0x800710E0) | Amber if any |
 | Failed logons (4625) | Security log, last `LogonFailWindowHours`, grouped by account and source | Amber at `LogonFailWarn`, Red at `LogonFailFail` |
 | Account lockouts (4740) | Security log, same window | Amber if any |
 | Local accounts: locked out, password expired | every enabled local user account (read through ADSI, no module loaded): locked out, password expired, or expiring within `LocalPasswordExpiryWarnDays` (14) | Amber if any; not applicable on a domain controller |
@@ -1626,7 +1627,7 @@ of a server without WinRM takes it too.
 
 One check is one moment. The connections of every check are added up, so a link that is open only now and then is
 there after a few checks: **Readings** says in how many checks a connection was there, **First seen** and **Last
-seen** say when. A connection that no check has seen for `NetworksKeepDays` (90 days, Settings tab) leaves the
+seen** say when. A server that has the **Daily check** of Task Scheduler adds a reading a day by itself. A connection that no check has seen for `NetworksKeepDays` (90 days, Settings tab) leaves the
 tables. The connection of the check itself - from this computer to the remote management port of the server - is
 left out. A server answers for itself only: an address that no server of the group shown has is listed under
 Outside the fleet, so choose **(all groups)** to see the servers of every group as one fleet.
@@ -2130,17 +2131,22 @@ version** offers to run the command on every server of the lists (see *Migrating
 ### Task Scheduler
 
 **Task Scheduler...** on the Commands tab puts a script of the toolkit's `tasks\` folder on servers as a scheduled
-task. The task runs there as SYSTEM, from the moment it is deployed and after every start of the server: no account
-is asked for and no password is kept. One task ships with the toolkit:
+task. The task runs there as SYSTEM: no account is asked for and no password is kept. Two tasks ship with the
+toolkit, and **Add task...** adds your own:
 
-| Task | Script | What it does |
-|---|---|---|
-| Windows events to syslog | `tasks\Send-EventsToSyslog.ps1` | Sends the ticked categories of Windows events to a syslog server as they are written. |
+| Task | Script | Runs | What it does |
+|---|---|---|---|
+| Windows events to syslog | `tasks\Send-EventsToSyslog.ps1` | All the time: from the moment it is deployed, and after every start of the server | Sends the ticked categories of Windows events to a syslog server as they are written. A server may send to two syslog servers, each with categories of its own. |
+| Daily check | `tasks\Run-DailyCheck.ps1` | Once a day, at the time of its settings | Runs the checks of every console on the server itself and keeps what they found in a file there. The toolkit fetches the file over WinRM. See *Daily check* below. |
+| A task of your own | `tasks\custom\<name>.ps1`, run by `tasks\Start-CustomTask.ps1` | Every day at a time, every so many minutes, or at every start of the server | Runs a PowerShell script that is written or pasted in the window of **Add task...**, or inserted there from a file. See *Tasks of your own* below. |
 
-The window shows the task, the group files with how many of their servers stand where, and the servers of the group
-file that is selected: each with a tick box, where the task stands on it by its last check - the state in one
-coloured cell, and the detail - who deployed it, and when the server was last checked. A double-click on a server
-opens its page. A server that was never asked says Not checked.
+The window lists the tasks - each with its version, its script, its signature and when it runs - the group files
+with how many of their servers stand where, and the servers of the group file that is selected: each with a tick
+box, where the task stands on it by its last check - the state in one coloured cell, and the detail - who deployed
+it, and when the server was last checked. The task that is selected in the list is the one the group files, the
+servers and the buttons are about. A double-click on a server opens its page. A server that was never asked says
+Not checked. Where the task that sends events has more than one destination, its row says how many and the group
+files say where their servers send to.
 
 The servers are ticked in this window. The ticks of the Commands tab do not count here; the window opens on the
 group file the Commands tab shows, with no server ticked, and the ticks go when another group file is selected, so
@@ -2149,25 +2155,30 @@ what is ticked is always in view.
 The buttons of the upper bar are in the order of the work. A button waits, with a pale face, until a press makes
 sense, and the line at the bottom of the window names the step that is missing:
 
-1. **Settings...** first: the syslog server and the categories of events. Until a syslog server is named,
-   **Test connection** and **Deploy and start** wait.
-2. Select a group file and tick the servers. **Check**, **Estimate volume** and **Test connection** only ask them.
+1. Select the task. For the task that sends events, **Settings...** first: where to send - a syslog server, and
+   the categories of events sent to it. That is a destination; the task may have several (*More than one
+   destination*, below). Until a syslog server is named, **Test connection** and **Deploy and start** wait. The
+   daily check and a task of your own need no settings before they are deployed.
+2. Select a group file and tick the servers. **Check**, **Estimate volume** and **Test connection** only ask them;
+   the last two are for the task that sends events.
 3. **Deploy and start** puts the task on the ticked servers and starts it. Nothing more is needed: the row of each
-   server then says In place, with what was sent.
-4. **Start** is for a task that **Stop** has stopped, so it waits until such a server is ticked. **Stop** and
-   **Remove** wait until a ticked server has the task. With several servers ticked, each goes only to those it
-   applies to by their last check, and the window says how many were passed over.
+   server then says In place, with what was sent or how its last run went.
+4. **Start** is for a task that **Stop** has stopped, so it waits until such a server is ticked. For the daily
+   check and a task of your own it also starts a run now, on a ticked server whose task is between two runs.
+   **Stop** and **Remove** wait until a ticked server has the task. With several servers ticked, each goes only to
+   those it applies to by their last check, and the window says how many were passed over.
 
 | Button | What it does |
 |---|---|
-| **Settings...** | Where to send, the format of a message, its limits and which categories of events are sent, in four frames: SYSLOG SERVER, MESSAGE FORMAT, LIMITS and EVENTS TO SEND. **Format guide** there says which form which SIEM product reads and what is set on its side; **Category guide** says where the categories come from, what **ASD defaults** ticks and which controls of the ASD ISM name such events. Saved for the whole team in `settings\tasks.json`; a server gets them with the next deployment. |
-| **Check** | Asks the ticked servers how the task stands: is it there, does it run, are its script and its settings those of this toolkit, does it send. Read-only. |
-| **Estimate volume** | Counts on the ticked servers what each ticked category would have sent in the last 24 hours, and shows events and megabytes a day by category and by group file, with the busiest server of each category. Read-only: nothing is put on a server and nothing is sent. |
-| **Test connection** | Each ticked server makes one connection to the syslog server and closes it again. Nothing is sent. UDP has no connection to try. |
-| **Deploy and start** | Puts the script and its settings on the ticked servers, registers the task and starts it. On a server that has the task already, the script and the settings are replaced and the task goes on where it stopped. |
-| **Start**, **Stop** | Stop stops and disables the task: it sends nothing until Start. Its files and its place in the event logs stay. Start enables and starts a task that was stopped. |
-| **Remove** | Stops and unregisters the task and removes its folder from the server. |
-| **Report** | The task, the group files, every server and the categories as a page, with a CSV file per table. |
+| **Settings...** | The destinations of the task, one row each, and the group files with where their servers send to. **Edit...** opens a destination: where to send, the format of a message, its limits and which categories of events are sent, in four frames: SYSLOG SERVER, MESSAGE FORMAT, LIMITS and EVENTS TO SEND. **Format guide** there says which form which SIEM product reads and what is set on its side; **Category guide** says where the categories come from, what **ASD defaults** ticks and which controls of the ASD ISM name such events. **Add destination...**, **Assign...** and **Remove** are for more than one destination. Saved for the whole team in `settings\tasks.json`; a server gets them with the next deployment. With the daily check selected: when it runs, and whether its results are fetched when the toolkit starts. With a task of your own selected: the window of that task. |
+| **Check** | Asks the ticked servers how every task of the list stands: is it there, does it run, are its script and its settings those of this toolkit, does it send, how did its last run go. Where the daily check of a server has written results this toolkit has not taken in, they are fetched with it. Read-only. |
+| **Estimate volume** | For the task that sends events. Counts on the ticked servers what each ticked category would have sent in the last 24 hours, and shows events and megabytes a day by category and by group file, with the busiest server of each category - and by destination where there are several. Read-only: nothing is put on a server and nothing is sent. |
+| **Test connection** | For the task that sends events. Each ticked server makes one connection to each syslog server it sends to and closes it again. Nothing is sent. UDP has no connection to try. |
+| **Deploy and start** | Puts the script and its settings on the ticked servers, registers the task and starts it. On a server that has the task already, the script and the settings are replaced and the task goes on where it stopped. A server that sends to two destinations gets a task for each. The daily check and a task of your own run once at the deployment, and from then on by their schedule. |
+| **Start**, **Stop** | Stop stops and disables the task: it sends nothing, or does not run, until Start. Its files and its place in the event logs stay. Start enables and starts a task that was stopped. Stop means every task of this kind on a server; Start those of the server's destinations - a task that is left from a destination that is not the server's any more is not set going again. |
+| **Remove** | Stops and unregisters the task and removes its folder from the server - every task of this kind the server has. With the folder go the results of the daily check, or what the runs of a task of your own wrote there. |
+| **Report** | The task, its destinations where there are several, the group files, every server and the categories as a page, with a CSV file per table. For the daily check and a task of your own: the task and when it runs, the group files, and every server with its last run - for the daily check also the checks it runs. |
+| **Add task...**, **Remove task** | Above the list of tasks. **Add task...** opens the window of a new task of your own; **Remove task** takes the selected one out of the list (*Tasks of your own*, below). |
 
 **Deploy and start, Start, Stop and Remove change a server.** Each asks for a change record (Settings tab, action
 *Scheduled task*, required by default) and a Yes/No naming the servers (No is the default), then the pre-action
@@ -2178,18 +2189,30 @@ BEEN MADE" - check it before trying again. A check of the same servers follows e
 
 Before a deployment, in this order:
 
-1. A syslog server is named and at least one category is ticked.
+1. A destination is for the ticked servers, and each such destination names a syslog server and has at least one
+   category ticked. A ticked server that no destination is for is left out.
 2. The script may be deployed. It is read with the PowerShell parser, never run on this PC, and refused when it is
-   not valid PowerShell, when its code holds anything that restarts or shuts down a server (`Restart-Computer`,
-   `Stop-Computer`, `shutdown` and the calls of Windows that do the same), or when it was changed after it was
-   signed.
+   not valid PowerShell, when its code holds a restart or a shutdown of the server, or when it was changed after
+   it was signed. A restart or a shutdown is: `Restart-Computer`, `Stop-Computer`, `shutdown` and the calls of
+   Windows that do the same, as a command or anywhere else in the code outside a comment; the `Reboot` method
+   asked for by its name; a switch that asks a command for a restart (`-Restart`, `-AutoReboot`,
+   `/forcerestart`); and `wusa`, `msiexec`, or `dism` adding or removing a package or a feature, without
+   `/norestart` in the same command - such an installer restarts the server by itself when a package asks for
+   it. What a script puts together while it runs is not read.
 3. A fresh status check: a server that does not answer is left out.
 4. Where Trellix is in use: servers where Solidcore is enforcing, or where its mode could not be read, are named and
    need their own Yes - the script is a file Solidcore does not know, and it may refuse the script when the task
    starts. The toolkit never changes the Solidcore mode.
-5. Each server tries one connection to the syslog server (tcp and tls). Servers it fails on are named and need
-   their own Yes: deployed all the same, the task keeps trying.
-6. The change record and the confirmation.
+5. Each server tries one connection to each syslog server it is to send to (tcp and tls). Servers it fails on are
+   named, with the destination, and need their own Yes: deployed all the same, the task keeps trying. No leaves
+   such a server out altogether.
+6. The change record and the confirmation. It names each destination with how many servers get it, and says where
+   a task is removed with the deployment: one that is left on a server from a destination that is not the server's
+   any more. Such a server is asked once more before the question, and the task goes last: a server on which the
+   deployment did not go through keeps it.
+
+The daily check and a task of your own have no destination: steps 1 and 5 are not theirs, and the confirmation
+says what will run, and when.
 
 What a deployment leaves on a server:
 
@@ -2197,25 +2220,36 @@ What a deployment leaves on a server:
 |---|---|
 | `C:\WinRMToolkit\tasks\EventsToSyslog\` | `Send-EventsToSyslog.ps1`; `config.json`, where to send and the event queries of the ticked categories; `deployed.txt`, what was put there, when, by whom and under which change, with the SHA256 of each part; and the script's own `state.json` (where it stands in each event log, what it has sent) and `sender.log`. The staging folder lets in SYSTEM and administrators only. |
 | `\WinRMToolkitTasks\EventsToSyslog` | The scheduled task: SYSTEM, started when the server starts and looked at again every five minutes, so a script that has ended is started again. It starts PowerShell with the text of the script read from the file, as the install tasks do, so an execution policy that refuses unsigned script files does not stand in its way. |
+| `C:\WinRMToolkit\tasks\EventsToSyslog-2\`, `\WinRMToolkitTasks\EventsToSyslog-2` | The same for a further destination: folder and task end with the number the destination has in `settings\tasks.json`. The destination the list began with has the names without a number; the number of a destination that was removed is not used again. |
+| `C:\WinRMToolkit\tasks\DailyCheck\`, `\WinRMToolkitTasks\DailyCheck` | The daily check: `Run-DailyCheck.ps1`; `config.json`, the checks as text with their arguments, and when the task runs; `deployed.txt`; `results.xml`, what the last run found; `state.json`, how it went; `run.log`. The task: SYSTEM, every day at the time of the settings, a run ended at their limit. |
+| `C:\WinRMToolkit\tasks\<name>\`, `\WinRMToolkitTasks\<name>` | A task of your own: `Start-CustomTask.ps1`; `<name>.ps1`, its script; `config.json`, the name and the SHA256 of the script, the limit of a run and the schedule; `deployed.txt`; `last-run.txt`, what the last run wrote; `state.json`, how it went; `run.log`, every run. The task: SYSTEM, by its schedule. |
 
 The states, as the last check of each server found them:
 
 | State | Meaning |
 |---|---|
-| In place | The task runs, its script and settings are those of this toolkit, and it is connected to the syslog server. |
-| Outdated, Settings differ | The task runs with an earlier script, or with earlier settings. Deploy and start puts the present ones there. |
-| Stopped, Not running | The task is disabled (Stop), or it is not running at the moment - Windows starts it again within five minutes. |
+| In place | The task runs, its script and settings are those of this toolkit, and it is connected to the syslog server. For the daily check and a task of your own: the last run ended well and no run is overdue; the detail says when it ran, and for the daily check whether its results are in the consoles. |
+| Outdated, Settings differ | The task runs with an earlier script, or with earlier settings - or the tasks on the server are not those of its destinations: one is missing, or one is left from a destination that is not the server's any more. Deploy and start puts that right. The daily check is Outdated where the server has an earlier script, or the checks and settings of an earlier deployment; a task of your own says Settings differ where the server has an earlier text of its script or an earlier schedule. |
+| Checks failed | The daily check ran, and some of its checks gave no answer: the detail names them. What the others found is fetched as usual. |
+| Failing | The last run of the daily check or of a task of your own did not end - it was stopped at its limit, or ended by Windows - or it ended with an error. The detail says which; the server's page has the end of the task's log. |
+| Not run yet | The task is on the server and has not run: Start runs it now. |
+| Not assigned | No destination is for this server. Where a task is still there, Remove takes it away. |
+| Stopped, Not running | The task is disabled (Stop), or it is not running at the moment - Windows starts it again within five minutes. For the daily check and a task of your own, Not running is a run that was due and did not come: a task that runs every day has not started for more than 25 hours and the minutes of its spread and its limit, a task that runs every so many minutes for three times as long. |
 | UDP fallback | The syslog server does not answer on TCP: the task sends by UDP meanwhile and goes back to TCP when it answers. |
 | Log not read | The Event Log service refused the query of one event log. The other logs are sent. |
 | Not read | The toolkit that read this computer was not started with "Run as administrator", or the account that asked a server is not an administrator on it. |
 | Not connected | The task runs and cannot reach the syslog server. The events wait in the event logs. |
 | Not sending | The task runs, and its script has stopped writing its state. |
-| Changed on the server | The script, the settings or the task are not what was deployed, the files of the task are gone, or the task no longer runs as SYSTEM. Look at the server before deploying again. |
+| Changed on the server | The script, the settings or the task are not what was deployed, the files of the task are gone, or the task no longer runs as SYSTEM - or the script of a task of your own is not the file that was deployed, or is gone. Look at the server before deploying again. |
 | No answer | The server did not answer the latest check. |
 
 A server's page - a double-click on the server in this window, or on the Health tab - shows the task as its last
 check found it, the event logs it reads with what was sent from each, the last estimate, the last connection test
-and the last change.
+and the last change - for each destination where the server sends to more than one. The daily check and each task
+of your own that the server has follow: where it stands, when it runs, how its last run went, the end of its log
+and the last change - for the daily check also which of its results this toolkit took in. Last, what else the
+check found in the toolkit's folder of tasks on the server: a task that is no longer in the list. While no syslog
+server is named and nothing of the task that sends events is on the server, the page says nothing of that task.
 
 #### Windows events to syslog
 
@@ -2254,6 +2288,42 @@ syslog server; none passes the PC the toolkit runs on.
 **UDP when it does not answer** (on by default, for tcp and tls): after three failed connections the task sends by
 UDP, tries the connection again once a minute, and goes back to it when it answers. The window shows such a server
 as *UDP fallback*.
+
+**More than one destination.** **Settings...** lists the destinations of the task: for each its name, where it
+sends to, the form of a message, how many categories are ticked, who it is for and how many servers that makes;
+under them, the group files with where their servers send to. **Add destination...** opens the window of a new
+one, then its Assign window. The destination is added when both are closed with **OK**; **Cancel** in either adds
+nothing. A new destination is for no server until it is given some: **OK** in the Assign window with nothing
+ticked adds it that way. Every destination needs a syslog server: **OK** without one keeps its window open and
+says so. A destination is known by its name, or by its syslog server where it has none; two for the same syslog
+server need a name to tell them apart.
+
+**Assign...** says who sends to the selected destination. On the left are the group files, a tick box each:
+ticked, every server of the file sends to it; under them, *Every other server*. Select a group file and its
+servers are listed on the right, a tick box each: ticked, the destination names that server. Each row says where
+its server sends to as the window stands, and each group file how many of its servers are named. The **Server**
+box ticks a server by its name - a part of the name is enough while one server has it - and shows its group file.
+A group file or a server may be given to more than one destination. The most specific decides where a
+server sends to: the destinations that name the server; else those ticked for a group file that lists it; else
+those for every other server. A group file that is to send to a second syslog server as well as the first is
+ticked for both.
+
+A server sends to two destinations at most. **OK** in the Assign window with a third for any server keeps the
+window open and names the server. Where a change to the group files brings a third about later, the server sends
+to the first two of the list, and its row says which is left out.
+
+Each destination of a server is a scheduled task of its own there, with its own syslog server, ticked categories,
+form of a message and limits, and its own place in each event log. A copy goes to each: an event that both select
+is sent to both, and a syslog server that does not answer never holds up the other. Each task reads the event logs
+for itself, so a server with two destinations reads them twice.
+
+**Remove** takes a destination out of the list and changes nothing on a server: a server that has its task goes on
+sending there. Its row says *Settings differ* until the next **Deploy and start** on that server - which removes
+the task that is left once the task of its destination is there, and says so before it does - or *Not assigned*
+where no destination is for the server any more: **Remove** in the Task Scheduler window takes the task away
+there. The same holds for a server that a destination is no longer given to. The settings of version 2.5, one
+syslog server for every server, are read as one destination for every other server; a server that has the task
+stays *In place*.
 
 **What a line looks like.** A syslog header - RFC 5424, or RFC 3164 for a server that takes only the older form -
 and the event in the form picked under **The event as**. The header carries the time, the full name of the
@@ -2359,7 +2429,87 @@ that script, not Windows, as vendor and product.
 **The Security console.** SEC-LOG-01 (security events forwarded to a central facility) passes on the task's
 evidence when no Event Forwarding subscription and no forwarding agent is found: the last check found the task in
 place, connected by tcp or tls, and reading the Security log. Sent by UDP it is amber: nothing tells whether an
-event arrives.
+event arrives. Where a server sends to more than one destination, one such task that is connected is enough, and
+the evidence names each syslog server a task is connected to.
+
+#### Daily check
+
+**What it does.** Once a day the task runs, on the server itself and over no network, the checks the consoles run
+over WinRM: status, inventory, software, health, agents, settings, the configuration points of the SOE standard
+where it names some, security policy, Group Policy, licensing, server roles and the network reading - and, on a
+domain controller, the directory. They are the same checks, with the settings of the toolkit that deployed the
+task: the deployment hands them to the script in its `config.json`, so no copy of the toolkit is put on a server.
+The checks only read. Each runs by itself, for ten minutes at most (the directory eight): one that fails or does
+not end takes no other with it, and the row of the server then says *Checks failed* with their names.
+
+**Where the results go.** They stay on the server, in `results.xml` in the folder of the task: the server sends
+nothing anywhere. The file is written again after every check of a run, so a run that is stopped at its limit, or
+that ends with a shutdown of the server, leaves the answers it had. The toolkit fetches the file over WinRM - with every **Check** in this window, and by itself a
+moment after the toolkit starts, from the servers that have the task by their last check. The fetch at the start
+is an action of the window like any other: the buttons wait meanwhile, **Stop waiting** ends it, and it asks for
+no account - a server the account in use cannot read is left for the next **Check**. The switch **Fetch the
+results when the toolkit starts** in **Settings...** turns it off, and a copy of the toolkit that runs as the
+spoke never does it. What is fetched goes into the table every console paints from, each check with the moment
+the server ran it - reckoned from the server's own clock at the fetch, so a clock that is wrong there does not
+move it. The newer result of each check wins: a check made from a console since the run stays. A file that was
+taken in is not fetched a second time. The file is read as data, never run, and one that was written on another
+computer is refused.
+
+**The Networks console** adds up the connections of every check (see *Networks console*). The reading a daily
+check brings counts like any other: a server with the task adds a reading a day, so a connection that is open only
+now and then is found without a press of a button.
+
+**Settings...** with the daily check selected: the time of day, by the clock of each server; the minutes the
+start is spread over - each server starts at a moment of its own within them; the minutes after which a run is
+stopped; and the switch for the fetch at the start. They are saved for the whole team in `settings\tasks.json`. A
+server keeps the time and the checks it was given until the next **Deploy and start**, and its row says *Outdated*
+meanwhile - after a change of these settings, of a setting one of the checks reads (Settings tab, the SOE
+standard), or of the toolkit's version. A run that was due while the server was off starts when it is up again.
+
+A server marked `winrm: no` is not given the task: nothing is sent to such a server. Its own self-check does the
+same work there (see *Saved results, servers without WinRM, the self-check and the spoke*).
+
+#### Tasks of your own
+
+**Add task...** opens the window of a new task: its name, what it is for, when it runs, and its script - written
+or pasted into the box, or put there from a file with **Insert file...**. **Check script** reads the script with
+the PowerShell parser and never runs it. **OK** saves the task for the whole team: the script as
+`tasks\custom\<name>.ps1` in the toolkit folder, the rest in `settings\tasks.json`. The task is then a row of the
+list like the two that ship: select it, tick the servers, **Deploy and start**. **Settings...** with such a task
+selected opens the same window on it. Its name stays as it is: it is the name of the scheduled task and of its
+folder on the servers.
+
+| Box | What it takes |
+|---|---|
+| Name | 3 to 40 letters, digits, `-` or `_`, beginning with a letter. Not a name that begins like a task of the toolkit (`EventsToSyslog`, `DailyCheck`), and not one that ends with `-` and a number. |
+| What it is for | A line for the list of tasks, 120 characters at most. |
+| Runs | *every day at* a time of day, by the clock of each server; *every (minutes)*, 5 to 1440; or *at every start of the server*. |
+| Stop a run after (minutes) | 0 to 1440; 0 is no limit. A run that goes on for longer is ended, with everything it started. |
+| Script | 256 KB at most. Refused when it is not valid PowerShell, or when its code holds a restart or a shutdown of the server (step 2 of *Before a deployment* lists what counts: an installer of Windows needs `/norestart` in its command) - when the task is saved, and again before every deployment. |
+
+**On a server** the script runs as SYSTEM, in a PowerShell of its own that `Start-CustomTask.ps1` starts from the
+text of the script. Whatever it writes - output, warnings, errors - is kept in `last-run.txt` in the folder of the
+task, and `run.log` keeps every run with the last 40 lines of what it wrote. A run has failed, and the row of the
+server says *Failing*, when the script ends with an exit code other than 0 (`exit 3`), when it stops at an error
+(`throw`, or any error under `$ErrorActionPreference = 'Stop'`), or when it is stopped at its limit. An error the
+script writes and goes on from does not fail the run: it is in `last-run.txt`. The script is started only while
+it is the file that was deployed: its SHA256 is in the `config.json` of the task, and a file that reads otherwise
+is not started - the row of the server then says *Changed on the server*. A start while a run is still going
+ends at once.
+
+**A change** of the script or of the schedule reaches a server with the next **Deploy and start**; its row says
+*Settings differ* until then. Signing (`Sign-Toolkit.ps1`) adds to the text of a script, so the servers that have
+it say *Settings differ* afterwards and are deployed again. A script that was changed after it was signed - in
+the window of the task too - is refused until it is signed again, like every script of `tasks\`.
+
+**Remove task** takes the selected task out of the list after a Yes. Its script stays in `tasks\custom\`. The
+button waits while a server has the task by its last check: **Remove** takes it off the servers first. A task
+that is on a server and not in the list is named on the page of that server; **Add task...** with the same name
+brings it back into the list.
+
+`tasks\custom\` and `settings\tasks.json` are the team's own and git-ignored. Whoever can write to them decides
+what runs as SYSTEM on the servers such a task is deployed to - as with every script of the toolkit folder.
+`CustomTasksFolder` in `lib\01-Config.ps1` names another folder for the scripts.
 
 ## Settings console
 
@@ -2792,7 +2942,11 @@ because PowerShell's loader gives up on files that large.
 - **Task Scheduler.** Not tried on a server where Trellix Solidcore is enforcing (**Deploy and start** names such
   servers and asks first), nor on one whose application control holds PowerShell in ConstrainedLanguage: the script
   uses .NET calls that mode blocks. **Estimate volume** counts the events; the load of the task on a server that
-  writes thousands of events a second was not measured.
+  writes thousands of events a second was not measured - nor that of two tasks, which a server with two
+  destinations has: each reads the event logs for itself. The daily check and the script that runs a task of your
+  own were run on one computer as their task starts them, as the user who tried them. Not tried: the deployment
+  of either to a server over WinRM - the `config.json` of the daily check is about 225 KB - and a run as SYSTEM,
+  where the checks of a console run as the account that asked.
 
 ## Requirements
 

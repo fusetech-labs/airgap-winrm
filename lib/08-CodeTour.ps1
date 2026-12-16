@@ -87,7 +87,8 @@ WHAT THIS TOOL IS
               command first: a read-only one runs at once; one that may change a server asks for
               a change record and a confirmation, and is recorded like every other change.
               Task Scheduler... puts a script of the tasks\ folder on the servers ticked in its
-              window as a scheduled task; the one that ships sends Windows events to a syslog server.
+              window as a scheduled task: Windows events to a syslog server, a daily check whose
+              results the toolkit fetches, or a script of one's own.
   All but the Commands tab have a Report button: HTML (summary on top, data below) + CSV (data
   only); the Commands tab saves its output as text.
   Three more tabs: the CODE TOUR (this text), SETTINGS (which confirmations pop up before a
@@ -133,6 +134,8 @@ THE FILES (root folder)
   lib\80-Console-Commands.ps1   the Commands tab (one command, Get-CommandRisk, the cheat sheet)
   lib\81-Commands-Tasks.ps1     its "Task Scheduler...": a script of tasks\ on the servers ticked in its
                                 window, as a scheduled task that runs as SYSTEM (topic F12)
+  lib\82-Commands-TimedTasks.ps1  its tasks that run at a time: the daily check, whose results are
+                                fetched into the consoles, and the tasks made with "Add task..." (topic F12)
   lib\90-Console-Networks.ps1  the Networks tab: its views, the application windows, the report (topic N1)
   lib\91-Networks-Reading.ps1    its Network collector - adapters, routes, listening ports, connections, the
                                   firewall rules for those ports - and the model the views read (topics N1 to N3)
@@ -153,8 +156,9 @@ THE FILES (root folder)
                              sheet, the names and roles of ports and programs, the portals known
                              by their program, the categories of Windows events the syslog task
                              sends) - see data\README.txt
-  tasks\*.ps1                the scripts Task Scheduler puts on servers as scheduled tasks; they
-                             run there; the toolkit itself never runs one (topic F12)
+  tasks\*.ps1                the scripts Task Scheduler puts on servers as scheduled tasks, those of
+                             the tasks made with "Add task..." in tasks\custom\; they run there; the
+                             toolkit itself never runs one (topic F12)
   Sign-Toolkit.ps1           signs every .ps1 with your code-signing certificate (topic F6)
   README.md                  what the toolkit is, how to install it and move to a new version, the internet side
   MANUAL.md / README.txt     the manual; how to start and sign it
@@ -1147,7 +1151,9 @@ Before an OS patch install, a reboot, a software install, update or removal, or 
 Commands tab that may change a server, Request-ChangeRecord asks for the change it belongs to: the reference (a Jira key, a ServiceNow CHG number ...), the
 system, who approved it, the window and a note.  It sits between the plan and the pre-action
 confirmations; Cancel stops everything.  The last record is offered again, so one change window
-is typed once.  THE SETTINGS TAB DECIDES (Get-ChangePolicy, Get-ChangeRecordGaps):
+is typed once.  The form is built by New-ChangeRecordForm: the text above its fields says what is
+about to be done and takes the height it needs, the window growing with it.
+THE SETTINGS TAB DECIDES (Get-ChangePolicy, Get-ChangeRecordGaps):
   ChangeSystem          filled into the form every time (not picked each time)
   ChangeRequiredFields  what must be filled in - Ref (the reference) by default; ApprovedBy,
                         Window and Notes can be required too.  A gap re-opens the form.
@@ -1388,7 +1394,8 @@ Read-only, 2-4 seconds plus the processor sample:
   FailingTasks       Get-ScheduledTask + Get-ScheduledTaskInfo: tasks that ran within TaskFailDays whose last result
                      is not in TaskOkCodes (0, 267009 running, 267011 never run, 267045 ...; compared
                      as unsigned 32-bit numbers, so 0x8... codes can be listed too).
-                     Codes are read as [int64]: 2147806724 overflows [int]
+                     Codes are read as [int64]: 2147806724 overflows [int].  A task that is running
+                     with 0x800710E0 (a start refused because it was already running) is left out
   LogonFailures      Security log event 4625 in the last LogonFailWindowHours, grouped by account
                      and source, capped at MaxEvents so a brute-force burst cannot stall the check;
                      LogonFailureTotal is the count the H-LOG-01 thresholds use
@@ -3412,10 +3419,17 @@ Try it (it only reads):  $s = Get-MigrationSource -Path 'C:\airgap-winrm-toolkit
     [pscustomobject]@{ Title = 'F12. Task Scheduler - a script of the toolkit as a scheduled task'; Source = 'Invoke-TaskDeploy'; Explain = @'
 lib\81-Commands-Tasks.ps1 is the "Task Scheduler..." button of the Commands tab
 (Show-TaskSchedulerWindow).  A script of the toolkit's tasks\ folder goes to the servers ticked in
-that window as a scheduled task that runs as SYSTEM: from the moment it is deployed, and after every
-start of the server.  No account and no password is involved.  $TaskCatalogue lists the tasks; one
-ships:
-  Windows events to syslog   tasks\Send-EventsToSyslog.ps1
+that window as a scheduled task that runs as SYSTEM.  No account and no password is involved.
+Get-TaskCatalogue lists the tasks, each of a Kind: the two that ship ($TaskCatalogue) and the tasks
+made with "Add task..." (Get-CustomTaskEntries):
+  Windows events to syslog   tasks\Send-EventsToSyslog.ps1   Syslog: runs all the time - from the
+                                                             moment it is deployed, and after every
+                                                             start of the server
+  Daily check                tasks\Run-DailyCheck.ps1        DailyCheck: once a day
+  a task of one's own        tasks\Start-CustomTask.ps1      Custom: runs tasks\custom\<name>.ps1 by
+                                                             its schedule
+What follows is the task that sends events.  The two kinds that run at a time and end are at the
+end of this topic.
 ON THE SERVER  (RemoteTaskDeployScript)
   <staging>\tasks\<task>\    the script, config.json, deployed.txt (what was put there, by whom,
                              under which change, the SHA256 of each part), and the script's own
@@ -3423,6 +3437,9 @@ ON THE SERVER  (RemoteTaskDeployScript)
                              administrators only (RemoteStagingScript)
   \WinRMToolkitTasks\<task>  the task.  A folder of its own: a running task under \WinRMToolkit\
                              is an install or a software run to the status check
+  <task>-<n>                 both, for a further destination (Get-TaskInstanceId): n is the Id the
+                             destination has in settings\tasks.json.  Destination 1 has the bare
+                             name, so a task deployed by version 2.5 is that of destination 1
   The task starts powershell.exe with
      -Command "& ([scriptblock]::Create([System.IO.File]::ReadAllText('<script>'))) -ConfigPath '<config>'"
   - the TEXT of the file, as the install tasks do, so an execution policy that refuses unsigned
@@ -3434,37 +3451,64 @@ ON THE SERVER  (RemoteTaskDeployScript)
 THE FOUR BLOCKS THAT RUN ON A SERVER
   RemoteTaskCheckScript    read-only: the task, the SHA256 of the script, of config.json and of
                            what the task starts, deployed.txt, state.json, the last warnings of
-                           sender.log.  Lines, not objects (collector 'Tasks')
+                           sender.log.  Lines, not objects (collector 'Tasks').  One call for
+                           every task of a server: it also tells of a task <task>-<n> it was not
+                           asked about, where the task or its files are there
   RemoteTaskDeployScript   a change (collector 'TaskChange')
   RemoteTaskControlScript  a change: start, stop (stopped AND disabled - left enabled, the
                            five-minute trigger would start it again), remove
   RemoteTaskProbeScript    read-only: the script itself, from its text, in a mode that writes
                            nothing - Estimate or TestConnection (collectors 'TaskEstimate' and
                            'TaskTest')
-WHERE A SERVER STANDS  Get-TaskServerVerdict, from the answer to the check.  The first of these
-  that is true decides: no answer; not read (the answer came without the full rights of an
-  administrator); not deployed; changed on the server (a SHA256 is not the one deployed.txt
+  The last three are called once for each destination, and a further destination keeps its answers
+  under a collector name of its own (Get-TaskSuffix): 'TaskChange-2', 'TaskEstimate-2', 'TaskTest-2'.
+WHO SENDS WHERE  Get-TaskRouting reads the destinations once for many servers; Get-TaskPlan says
+  where one server sends to.  The most specific decides: the destinations that name the server;
+  else those ticked for a group file that lists it; else those for every other server.  Wanted is
+  the first $TaskDestinationsPerServer of them in the order of the list, Over the others.
+  Get-TaskBatches turns servers into one batch for each destination - a call to the servers is
+  made for each batch.
+WHERE A SERVER STANDS  Get-TaskServerVerdict, from the answer to the check, for ONE task.  The
+  first of these that is true decides: no answer; not read (the answer came without the full
+  rights of an administrator); not deployed; changed on the server (a SHA256 is not what deployed.txt
   records, or the task no longer runs as SYSTEM); stopped; not running; not sending (state.json
   older than three minutes); not connected; UDP fallback; outdated (the script is not this
   toolkit's); settings differ (config.json is not what Get-TaskConfigJson makes of the settings
   now - the same settings always make the same text, so its SHA256 is the comparison); a log not
   read; in place.
+  Get-TaskStanding is the server over all its destinations, and what the window, the report and
+  the pages show.  With one destination and no other task on the server it is that task's verdict.
+  Else: Not assigned (no destination is for the server); a failing task decides; Settings differ
+  where a task is missing for a destination, or one is left from a destination that is not the
+  server's any more; In place only when every task is.  Its Parts name each task with its
+  destination, and the detail of a row names each destination.
 BEFORE A DEPLOYMENT  Invoke-TaskDeploy (below), in this order:
-  1  a syslog server is named and a category is ticked
+  1  a destination is for the servers, and each such destination names a syslog server and has a
+     category ticked; a server that no destination is for is left out
   2  Get-TaskScript: the script is there, is valid PowerShell, and Find-TaskRestartCommands finds
      nothing - a command named Restart-Computer, Stop-Computer, shutdown ..., the same word
-     anywhere in the code outside a comment, or a call of Windows that restarts (Win32Shutdown,
-     ExitWindowsEx, .Reboot); and its signature is not HashMismatch.  It is parsed, never run
+     anywhere in the code outside a comment, a call of Windows that restarts (Win32Shutdown,
+     ExitWindowsEx, .Reboot, the Reboot method by its name), a switch that asks for a restart
+     (-Restart, -AutoReboot, /forcerestart), or wusa, msiexec or dism installing without
+     /norestart in the same command; and its signature is not HashMismatch.  It is parsed,
+     never run
   3  Get-ServerStatus: a server that does not answer is left out
   4  Trellix Solidcore enforcing, or not read (Get-SolidcoreInfo): those servers are named and
      need their own Yes.  The toolkit never changes the Solidcore mode
-  5  Invoke-TaskProbe -Mode TestConnection (not for udp): the servers it fails on are named and
-     need their own Yes
+  5  Invoke-TaskProbe -Mode TestConnection for each destination (not for udp): the servers it
+     fails on are named, with the destination, and need their own Yes
   6  Request-ChangeRecord (action "Scheduled task"), the Yes/No naming the servers, and the
      pre-action confirmations when CommandAskSafety is on
-  Then Invoke-TaskChange: Invoke-Collector -NoStop (only the time limit ends it; a server it ended
-  on reads "the change MAY HAVE BEEN MADE"), a change-log row per server, and on the server
-  Application event 950 and change-log.txt.  Invoke-TaskCheck follows by itself.
+  Then Invoke-TaskChange -Steps: a step for each destination, and one that removes a task found
+  for a destination that is not the server's any more (such a server is asked again before the
+  question).  That step is the last and has AfterGood: it goes only to the servers the steps
+  before it went well on, so a server whose new task did not get there keeps the one it has.
+  Each step is one Invoke-Collector -NoStop (only the time limit ends it; a server it ended on
+  reads "the change MAY HAVE BEEN MADE"); a server gets ONE change-log row with the outcome of
+  each of its tasks, and on the server Application event 950 and change-log.txt.
+  Invoke-TaskCheck follows by itself.  Invoke-TaskControl goes the same way: Stop and Remove to
+  every task of this kind a server has, Start to those of its destinations
+  (Get-TaskActionInstances).
 THE WINDOW  New-TaskSchedulerForm: the tasks, the group files with how many of their servers stand
   where (Get-TaskGroupRows), and the servers of the group file that is selected
   (Update-TaskSchedulerServers), each with a tick box and with where the task stands on it - 3
@@ -3480,9 +3524,28 @@ THE WINDOW  New-TaskSchedulerForm: the tasks, the group files with how many of t
   (Get-TaskServerPageHtml); the report names every server (Export-TaskReport); a server's page on
   the Health tab has the same sections (Get-TaskDetailSections).  The three give a server the same
   state: each holds its answer against Get-TaskDeployShas, the script and the settings of now.
-THE SETTINGS  settings\tasks.json through Read-TeamFile and Save-TeamFile (topic N4): where to send,
-  the format of a message, its limits, the ticked categories.  Get-TaskSettings lays them over
-  $TaskSettingsDefaults.  New-TaskSettingsForm has a frame for each - SYSLOG SERVER, MESSAGE
+THE SETTINGS  settings\tasks.json through Read-TeamFile and Save-TeamFile (topic N4): the
+  destinations of a task, in the order of the list.  Each has an Id that is never used again
+  (NextId), a Name, who sends to it (Groups, Servers, Every = every other server) and its own
+  settings: where to send, the format of a message, its limits, the ticked categories.
+  Get-TaskDestinations reads them (ConvertTo-TaskDestinationList: a file of version 2.5, which
+  holds one set of settings, is ONE destination with the Id 1 for every other server);
+  Get-TaskSettings is one of them laid over $TaskSettingsDefaults.  Settings... opens the list
+  (New-TaskDestinationsForm: the destinations, and the group files with where their servers send
+  to - never a list of servers); its buttons act at once (Invoke-TaskDestinationsAction).
+  Add destination... is two windows and one save: Request-TaskDestination hands back what the
+  window of the new one held and saves nothing, and the Assign window that follows saves it with
+  who sends to it (Save-TaskAssignForm) - Cancel in either leaves the list and NextId as they
+  were.  The first destination of a list has no Assign window: Save-TaskDestination saves it for
+  every server.  Every destination needs a syslog server: OK without one keeps its window open
+  and says so (Get-TaskSettingsProblem).
+  New-TaskAssignForm is who sends to one: the group files with a tick each, and the servers of
+  the group file that is selected with a tick each and where each would send to
+  (Update-TaskAssignSends).  OK is refused while any server would send to more than
+  $TaskDestinationsPerServer (Get-TaskAssignProblem).  config.json on a server is the settings of
+  one destination and no more (Get-TaskConfigJson): another name or other servers for it do not
+  make a server's settings "differ".  New-TaskSettingsForm is the window of one destination, with
+  a frame for each part - SYSLOG SERVER, MESSAGE
   FORMAT, LIMITS, EVENTS TO SEND - and two pages of its own (Show-TaskGuide): Format guide
   (Get-TaskFormatGuideHtml: the headers, the five forms, which form which SIEM product reads, and
   one event in each form - Get-TaskFormatExamples holds those lines as the script writes them) and
@@ -3523,10 +3586,39 @@ THE SCRIPT  tasks\Send-EventsToSyslog.ps1 - Windows PowerShell 5.1 and the .NET 
   Send-SenderHeartbeat  a line of its own every ten minutes, with its counts
   The modes Estimate and TestConnection write nothing: they are what the two read-only buttons run.
 SEC-LOG-01 (Security console) takes the task as evidence (Get-TaskForwardingEvidence): in place,
-  connected by tcp or tls and reading the Security log = pass; sent by UDP = amber.
+  connected by tcp or tls and reading the Security log = pass; sent by UDP = amber.  Every task
+  of a server is looked at, and one that is connected is enough.
+TASKS THAT RUN AT A TIME  lib\82-Commands-TimedTasks.ps1 - one scheduled task on a server, under
+  the name of the task, with no destinations.  Get-TaskSchedule makes the schedule a server is
+  given ('daily 06:00 30 90', 'every 120 10', 'start 0'); RemoteTaskDeployScript makes the trigger
+  of it, and Windows ends a run at its limit.  Get-TimedTaskDeploy is what a deployment puts on a
+  server now.  Complete-TimedTaskVerdict says where the task stands by its last check: Failing,
+  Not running (a run that was due did not come), Outdated, Checks failed, Not run yet, In place.
+  THE DAILY CHECK  Get-DailyCheckCollectors: the checks of a self-check (Get-SelfCheckSteps), each
+    as its console sends it over WinRM - the script block and its arguments.  They go to the
+    server as text in config.json (Get-DailyCheckConfigJson), so no copy of the toolkit is put
+    there.  tasks\Run-DailyCheck.ps1 runs each as a job of its own and writes results.xml -
+    again after every check, so a run that is ended from outside leaves the answers it had.
+    RemoteDailyFetchScript reads that file and changes nothing.  Import-DailyCheckResults lays it
+    over the table every console paints from: the newer result of each check wins
+    (Merge-StateDocument), each with the moment the server ran it, reckoned from the server's own
+    clock.  A reading of the network is added to what the server was seen with before
+    (Merge-NetworkSeen).  The fetch follows every Check (Invoke-TaskCheck,
+    Receive-DailyCheckResults) and, a moment after the window is up, runs by itself for the
+    servers that have the task (Start-DailyCheckAutoFetch).
+  A TASK OF ONE'S OWN  New-CustomTaskForm: a name, a schedule and a script.  Save-CustomTask keeps
+    the script as tasks\custom\<name>.ps1 and the rest in settings\tasks.json.
+    Get-CustomScriptProblem refuses a script that is not valid PowerShell or that restarts or
+    shuts down a server (Find-TaskRestartCommands) - at the save, and again before a deployment.
+    On a server tasks\Start-CustomTask.ps1 starts the script in a PowerShell of its own, only
+    while its SHA256 is the one in config.json, keeps what it wrote (last-run.txt) and ends a run
+    at its limit.
 Try it (it only reads):
+        Get-TaskCatalogue | Format-Table Id, Kind, Name, Script
+        Get-DailyCheckCollectors | Format-Table Name, Only, TimeoutSec
         Get-TaskScript -Task (Get-TaskCatalogue)[0] | Format-List Version, Signature, Problems
         Get-TaskConfigJson -Settings (Get-TaskSettings)
+        Get-TaskDestinationRows -Routing (Get-TaskRouting) | Format-Table -AutoSize
 '@ }
 )
 

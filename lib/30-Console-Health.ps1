@@ -218,6 +218,9 @@ $script:RemoteHealthScript = {
             $code = [int64]$i.LastTaskResult          # a uint32 such as 0x80041324 does not fit an Int32
             if ($code -lt 0) { $code += 4294967296L }
             if ($okCodes -contains $code) { continue }
+            # 0x800710E0 on a task that is running: Windows refused a start because the task was already running, and
+            # that run is still going.  The same result on a task that is not running stays a failing one.
+            if ($code -eq 2147946720L -and [string]$t.State -eq 'Running') { continue }
             $tasks += '{0}|{1}|{2}|0x{3:X}|{4}' -f $t.TaskPath, $t.TaskName, $t.State, $code, $i.LastRunTime.ToString('yyyy-MM-dd HH:mm')
         }
     } catch { $errors += 'tasks: ' + $_.Exception.Message }
@@ -893,7 +896,7 @@ New-Check -Id 'H-TSK-01' -Console 'Health' -Group 'Scheduled tasks' -Title 'Sche
         $days = [int]$c.Health.TaskDays; if (-not $days) { $days = [int]$script:Config.TaskFailDays }   # the window the server was asked with (a setting changed since applies at the next check)
         if ($t.Count -eq 0) { return (Pass "no failing task runs in the last $days days") }
         return (Warn ("{0} task(s) with a failing last result in the last {1} days" -f $t.Count, $days) -Items @($t | ForEach-Object { $f = $_ -split '\|'; "$($f[0])$($f[1]) result $($f[3]) at $($f[4])" }))
-    } -Fix 'Open Task Scheduler on the server, check the History tab of the task; result codes: 0x1 = generic error, 0x2 = file not found, 0x41301 = still running.'
+    } -Fix 'Open Task Scheduler on the server, check the History tab of the task; result codes: 0x1 = generic error, 0x2 = file not found, 0x41301 = still running, 0x800710E0 = a start was refused.'
 
 New-Check -Id 'H-LOG-01' -Console 'Health' -Group 'Logons' -Title 'Failed logons (event 4625) within limits' -Severity 'High' -Needs 'Health' `
     -Why 'Many failed logons from one source are a password spray, a locked service account or a broken scheduled task credential.' `

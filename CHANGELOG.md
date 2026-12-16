@@ -6,6 +6,84 @@ All notable changes to this project are recorded here. The format follows Keep a
 The Airgap Download Toolkit in `companion\`, for the side that has internet, carries a version number of its own; its
 entries are headed *Download Toolkit*.
 
+## [Unreleased]
+
+### Added
+
+- **Task Scheduler: more than one destination for Windows events to syslog.** **Settings...** now opens the list
+  of the task's destinations - a syslog server each, with its own ticked categories, form of a message and limits.
+  **Add destination...** adds one - when its window and the Assign window that follows are both closed with
+  **OK**; **Cancel** in either adds nothing. **Edit...** opens the window the settings had before, with a **Name**
+  box, and **Assign...** says who sends to a destination: group files, servers by name, or every other server.
+  Every destination needs a syslog server: **OK** without one keeps its window open and says so. The most
+  specific decides: a server sends to the destinations that name it, else to those of a group file that lists it,
+  else to those for every other server. A server sends to two destinations at most, each as a scheduled task of
+  its own (`EventsToSyslog-2` beside `EventsToSyslog`): a copy goes to each, and a syslog server that does not
+  answer never holds up the other. A server's row names each of its destinations, and the group files say where
+  their servers send to; **Test connection**, **Estimate volume**, the report and a server's page go by
+  destination. **Deploy and start** removes a task that is left from a destination that is not the server's any
+  more - after the task of its destination is there, and it says so before it does; **Stop** and **Remove** mean
+  every such task of a server. A server that no destination is for says *Not assigned*. SEC-LOG-01 takes one task
+  that is connected by tcp or tls and reads the Security log as its evidence. The settings of 2.5 are read as one
+  destination for every server: a server that has the task stays in place, and the script on the servers is
+  unchanged.
+- **Task Scheduler: Daily check.** A second task ships. Once a day it runs the checks of every console on the
+  server itself, over no network, and keeps what they found in a file in its folder there - written again after
+  every check, so a run that is stopped at its limit leaves the answers it had. They are the checks the
+  consoles run over WinRM, with the settings of the toolkit that deployed the task, handed to the script as text:
+  no copy of the toolkit is put on a server, and the server sends nothing anywhere. The toolkit fetches the file
+  over WinRM - with every **Check** in the Task Scheduler window, and by itself a moment after it starts, from the
+  servers that have the task - and takes it into the table every console paints from: the newer result of each
+  check wins, each with the moment the server ran it. The Networks console counts the reading a daily check
+  brings like any other, so a server with the task adds a reading a day. **Settings...** has the time of day, the
+  minutes the start is spread over, the limit of a run and the switch **Fetch the results when the toolkit
+  starts**. The row of a server says *Checks failed* where some checks gave no answer, *Failing* where a run did
+  not end, *Not running* where a run that was due did not come, and *Outdated* where the server has the checks or
+  the settings of an earlier deployment.
+- **Task Scheduler: Add task...** A task of your own: a name, what it is for, a schedule - every day at a time,
+  every so many minutes, or at every start of the server - and a PowerShell script that is written or pasted into
+  the window, or inserted from a file. The script is kept as `tasks\custom\<name>.ps1`, the rest in
+  `settings\tasks.json`, and the task is deployed, checked, started, stopped and removed like the two that ship,
+  with the change record and the confirmation. A script that is not valid PowerShell, or that holds a restart or
+  a shutdown of the server, is refused when the task is saved and again before every deployment. On a
+  server the script runs as SYSTEM in a PowerShell of its own: what it wrote and how it ended are kept in the
+  folder of the task, a run is ended at its limit, and a script that is not the file that was deployed is not
+  started. **Remove task** takes a task out of the list once no server has it. `Sign-Toolkit.ps1`, the About tab
+  and the migration from a previous version take the scripts of `tasks\custom\` with the rest.
+- **Task Scheduler: the list of tasks.** The window lists the tasks, each with its version, its script, its
+  signature and when it runs. The one that is selected is the one the group files, the servers and the buttons
+  are about; **Estimate volume** and **Test connection** are for the task that sends events. **Check** asks a
+  server about every task of the list.
+
+### Changed
+
+- **A server's page and the task that sends events.** While no syslog server is named and nothing of the task is
+  on a server, its page has no section for the task; a check that failed then stands under *Scheduled tasks*.
+- **Health: a scheduled task that is running.** *Scheduled tasks completed successfully* no longer counts a task
+  that is running and whose last result is 0x800710E0 - a start Windows refused because the task was already
+  running, as a repeating trigger leaves it on a task that runs all the time. The same result on a task that is
+  not running is still listed.
+- **Task Scheduler: what counts as a restart in a script.** Before a script is deployed as a task it is read for
+  anything that restarts or shuts down a server. That reading also refuses the `Reboot` method asked for by its
+  name (`Invoke-CimMethod -MethodName Reboot`, `wmic os ... reboot`), a switch that asks a command for a restart
+  (`-Restart`, `-AutoReboot`, `/forcerestart`), and `wusa`, `msiexec`, or `dism` adding or removing a package or
+  a feature, without `/norestart` in the same command: such an installer restarts the server by itself when a
+  package asks for it.
+
+### Fixed
+
+- **Text cut short in pop-up windows.** The change record window, the Register window of the Software console
+  and the account window give the text above their fields the height it needs, and the fields move down with it:
+  a long list of what is about to be done, a long folder or signer, or a long reason no longer loses its last
+  line. The change record window says what is about to be done up to 400 characters (160 before). In the
+  **Portals found** window the line beside the heading runs on to a second line where it is longer than the
+  window is wide. The hint beside the buttons of a window ends where the buttons begin - in "..." where its text
+  is longer - and no longer runs under them when the window is drawn narrow or the hint names a long path. The
+  **Network map** window can be drawn no narrower than its top bar.
+- **Saved results: a failed check that is older than a good one.** A results file that holds only a failed
+  attempt of a check marked the good result of that check in the window as *latest check failed* - also where
+  the good result was the newer of the two. The newer one now stands as it is.
+
 ## [2.5.0] - 11/12/2026
 
 ### Added

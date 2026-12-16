@@ -30,6 +30,7 @@
 #  REVIEW RECORD  -  93-Networks-Map.ps1
 #  New in version 2.5.  A map is drawn from the model of 91-Networks-Reading.ps1 and the hosts of
 #  94-Networks-Hosts.ps1 as they are in memory: drawing one asks no server and no host anything.
+#  2026-12-16 (CR44, see CODE-REVIEW.md): the Network map window is no narrower than its top bar (850 px).
 #  ---------------------------------------------------------------------
 #  HUMAN REVIEW  (fill in by hand and keep it in the file)
 #  Reviewer   : ___________CF___________________   Date : ____________15-12-2026_____________
@@ -1304,7 +1305,8 @@ function New-NetworksMapForm {
     $dlg.Text = 'Network map'; $dlg.StartPosition = 'CenterParent'; $dlg.Font = New-Object System.Drawing.Font('Segoe UI', 9)
     $wide = 1440; $high = 880
     try { $owner = $script:Gui['Form']; if ($owner -and -not $owner.IsDisposed) { $area = [System.Windows.Forms.Screen]::FromControl($owner).WorkingArea; $wide = [math]::Min($wide, $area.Width - 40); $high = [math]::Min($high, $area.Height - 40) } } catch { }
-    $dlg.Size = New-Object System.Drawing.Size([math]::Max(760, $wide), [math]::Max(460, $high)); $dlg.MinimumSize = New-Object System.Drawing.Size(760, 460)
+    # no narrower than its top bar: the second tick ends 810 px in
+    $dlg.Size = New-Object System.Drawing.Size([math]::Max(850, $wide), [math]::Max(460, $high)); $dlg.MinimumSize = New-Object System.Drawing.Size(850, 460)
     $top = New-Object System.Windows.Forms.Panel; $top.Dock = 'Top'; $top.Height = 42
     $l1 = New-Object System.Windows.Forms.Label; $l1.Text = 'Show:'; $l1.Location = New-Object System.Drawing.Point(12, 13); $l1.AutoSize = $true
     $scopeBox = New-Object System.Windows.Forms.ComboBox; $scopeBox.Location = New-Object System.Drawing.Point(56, 9); $scopeBox.Width = 150; $scopeBox.DropDownStyle = 'DropDownList'

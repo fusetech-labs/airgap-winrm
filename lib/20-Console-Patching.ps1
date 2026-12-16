@@ -30,6 +30,8 @@
 #  window (group files, domains, servers by name - ticked, or typed: Resolve-AccountAssignServer - and every other
 #  server).  An account is asked for in the account window of the toolkit (New-AccountPromptForm: in front of the
 #  window that asked, the password never a text of PowerShell).  The toolbar ends at 1415 px.
+#  2026-12-16 (CR44, see CODE-REVIEW.md): the line on top of the account window takes the height the label itself
+#  wants for its text.
 #  ---------------------------------------------------------------------
 #  HUMAN REVIEW  (fill in by hand and keep it in the file)
 #  Reviewer   : ________cf______________________   Date : __30-10-2026____________
@@ -752,7 +754,8 @@ function New-AccountPromptForm {
     $said = ([string]$Reason).Trim(); if ($said) { $said = $said.Substring(0, 1).ToUpperInvariant() + $said.Substring(1) }
     $what.Text = $said; $what.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
     $what.Location = New-Object System.Drawing.Point(16, 14)
-    $what.Size = New-Object System.Drawing.Size($wide, ([Math]::Max(18, [System.Windows.Forms.TextRenderer]::MeasureText($said, $what.Font, (New-Object System.Drawing.Size($wide, 0)), [System.Windows.Forms.TextFormatFlags]::WordBreak).Height + 2)))
+    # as high as the label itself wants for its text: it measures the way it draws
+    $what.Size = New-Object System.Drawing.Size($wide, ([Math]::Max(18, $what.GetPreferredSize((New-Object System.Drawing.Size($wide, 0))).Height)))
     $y = $what.Bottom + 12
     $labels = @()
     foreach ($row in @(@('Account', $y), @('Password', ($y + 34)))) {

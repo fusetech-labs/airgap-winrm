@@ -34,6 +34,9 @@
 #  Changed here: CR21-10 a row that finds the file taken by another
 #  window's row is tried again, not lost; CR21-07 the rows of a server
 #  listed by its address are that server's only.
+#  2026-12-16 (CR44, see CODE-REVIEW.md): the change record window is
+#  built by New-ChangeRecordForm; the text above its fields takes the
+#  height it needs, and the items are said up to 400 characters.
 #  ---------------------------------------------------------------------
 #  HUMAN REVIEW  (fill in by hand and keep it in the file)
 #  Reviewer   : ________cf______________________   Date : __30-10-2026____________
@@ -211,11 +214,66 @@ function Get-ChangeRecordGaps {
     return $gaps
 }
 
+function New-ChangeRecordForm {
+    # The change record window of one action, built and not shown.  Above its fields it says what is about to be
+    # done and where the record goes; that label takes the height its text needs, the fields stand under it and
+    # the window grows with it, so no line of it is cut.  The items are said in full up to 400 characters.
+    # -Policy 'Maintenance' adds the tick "Maintenance activity - no change required"; -Last: the record offered
+    # again - one change window is typed once - but never its MAINTENANCE marker as a change reference.
+    # Returns its state: Form, Intro, Fields (Ref, System, ApprovedBy, Window, Notes), Maintenance (the tick, or
+    # $null), OK, Cancel.
+    param([string]$Action, [string[]]$Servers, [string]$Items = '', [string]$Policy = 'Required', $Last = $null)
+    $required = @(@($script:Config.ChangeRequiredFields) | Where-Object { $script:ChangeFieldNames.Contains([string]$_) })
+    $dlg = New-ToolkitDialogForm
+    $dlg.Text = 'Change record - ' + $Action
+    $dlg.StartPosition = 'CenterParent'; $dlg.FormBorderStyle = 'FixedDialog'; $dlg.Font = New-Object System.Drawing.Font('Segoe UI', 9)
+    $req = 'Fields marked * must be filled in.'
+    if ($required.Count -eq 0) { $req = 'Every field is optional (Settings tab).' }
+    $what = [string]$Items
+    if ($what.Length -gt 400) { $what = $what.Substring(0, 400) + '...' }
+    $intro = New-Object System.Windows.Forms.Label; $intro.Location = New-Object System.Drawing.Point(12, 10); $intro.UseMnemonic = $false
+    $intro.Text = ("{0} on {1} server(s): {2}`r`n{3}`r`nThe record goes into changes\change-log.csv with the result, and onto each server (its event log and C:\WinRMToolkit\change-log.txt)." -f $Action, @($Servers).Count, $what, $req)
+    $dlg.Controls.Add($intro)   # on its window first: the label measures its text with the font it draws it with
+    $intro.Size = New-Object System.Drawing.Size(600, ([Math]::Max(74, $intro.GetPreferredSize((New-Object System.Drawing.Size(600, 0))).Height)))
+    $dlg.Size = New-Object System.Drawing.Size(640, (500 + $intro.Height - 74))
+    $fields = @{}
+    $y = $intro.Bottom + 8
+    foreach ($spec in @(@('Ref', 'Change reference (Jira key, CHG number ...)'), @('System', 'Change system'), @('ApprovedBy', 'Approved by'), @('Window', 'Change window'), @('Notes', 'Notes'))) {
+        $l = New-Object System.Windows.Forms.Label; $l.Text = $spec[1] + $(if ($required -contains $spec[0]) { ' *:' } else { ':' }); $l.Location = New-Object System.Drawing.Point(12, ($y + 3)); $l.AutoSize = $true
+        if ($spec[0] -eq 'System') {
+            $box = New-Object System.Windows.Forms.ComboBox; $box.DropDownStyle = 'DropDown'
+            foreach ($v in @($script:Config.ChangeSystems)) { if ($v) { [void]$box.Items.Add([string]$v) } }
+        } else { $box = New-Object System.Windows.Forms.TextBox }
+        $box.Location = New-Object System.Drawing.Point(270, $y); $box.Width = 340
+        if ($spec[0] -eq 'Notes') { $box.Multiline = $true; $box.Height = 70; $box.ScrollBars = 'Vertical' }
+        if ($Last -and $Last.PSObject.Properties[$spec[0]] -and -not ($spec[0] -eq 'Ref' -and $Last.Maintenance)) { $box.Text = [string]$Last.($spec[0]) }
+        $dlg.Controls.Add($l); $dlg.Controls.Add($box); $fields[$spec[0]] = $box
+        $y += 34
+    }
+    # the change system of the Settings tab is filled in every time
+    if ($script:Config.ChangeSystem) { $fields['System'].Text = [string]$script:Config.ChangeSystem }
+    $maint = $null
+    if ($Policy -eq 'Maintenance') {
+        $maint = New-Object System.Windows.Forms.CheckBox
+        $maint.Text = 'Maintenance activity - no change required'; $maint.AutoSize = $true
+        if ($script:Gui -and $script:Gui['Tips']) { $script:Gui['Tips'].SetToolTip($maint, 'Recorded as MAINTENANCE: no change reference needed') }
+        $maint.Location = New-Object System.Drawing.Point(270, ($y + 40)); $maint.Tag = $fields['Ref']
+        $maint.Add_CheckedChanged({ $this.Tag.Enabled = -not $this.Checked })
+        if ($Last -and $Last.Maintenance) { $maint.Checked = $true }
+        $dlg.Controls.Add($maint)
+    }
+    $bar = New-DialogButtonBar -Dialog $dlg -Buttons @(@{ Text = 'Record and continue'; Result = 'OK'; Width = 150 }, @{ Text = 'Cancel'; Result = 'Cancel' }) -Hint 'Cancel = nothing is changed'
+    $dlg.AcceptButton = $null; $dlg.CancelButton = $bar.Buttons[1]   # Enter must not approve a change by accident
+    $dlg.ActiveControl = $fields['Ref']
+    return @{ Form = $dlg; Intro = $intro; Fields = $fields; Maintenance = $maint; OK = $bar.Buttons[0]; Cancel = $bar.Buttons[1] }
+}
+
 function Request-ChangeRecord {
-    # Asks for the change record of one action (a modal form) and returns it, or $null when the operator cancels -
-    # then nothing happens.  The Settings tab decides per action (Get-ChangePolicy): Required = this form;
-    # Maintenance = this form with a "maintenance activity - no change required" tick; NotRecorded = no form, and a
-    # record that Write-ChangeLog does not write.  $script:PresetChangeRecord (console use, no window) answers without the form.
+    # Asks for the change record of one action (a modal form, New-ChangeRecordForm) and returns it, or $null when the
+    # operator cancels - then nothing happens.  The Settings tab decides per action (Get-ChangePolicy): Required = this
+    # form; Maintenance = this form with a "maintenance activity - no change required" tick; NotRecorded = no form, and
+    # a record that Write-ChangeLog does not write.  $script:PresetChangeRecord (console use, no window) answers
+    # without the form.
     param([string]$Action, [string[]]$Servers, [string]$Items = '')
     $policy = Get-ChangePolicy -Action $Action
     if ($policy -eq 'NotRecorded') {
@@ -232,50 +290,12 @@ function Request-ChangeRecord {
     }
     if ($script:PresetChangeRecord) { return $script:PresetChangeRecord }
     $last = $script:LastChangeRecord
-    $required = @(@($script:Config.ChangeRequiredFields) | Where-Object { $script:ChangeFieldNames.Contains([string]$_) })
     while ($true) {
-        $dlg = New-ToolkitDialogForm
-        $dlg.Text = 'Change record - ' + $Action
-        $dlg.Size = New-Object System.Drawing.Size(640, 500); $dlg.StartPosition = 'CenterParent'; $dlg.FormBorderStyle = 'FixedDialog'; $dlg.Font = New-Object System.Drawing.Font('Segoe UI', 9)
-        $intro = New-Object System.Windows.Forms.Label; $intro.Location = New-Object System.Drawing.Point(12, 10); $intro.Size = New-Object System.Drawing.Size(600, 74)
-        $req = 'Fields marked * must be filled in.'
-        if ($required.Count -eq 0) { $req = 'Every field is optional (Settings tab).' }
-        $intro.Text = ("{0} on {1} server(s): {2}`r`n{3}`r`nThe record goes into changes\change-log.csv with the result, and onto each server (its event log and C:\WinRMToolkit\change-log.txt)." -f $Action, @($Servers).Count, $(if ($Items.Length -gt 160) { $Items.Substring(0, 160) + '...' } else { $Items }), $req)
-        $dlg.Controls.Add($intro)
-        $fields = @{}
-        $y = 92
-        foreach ($spec in @(@('Ref', 'Change reference (Jira key, CHG number ...)'), @('System', 'Change system'), @('ApprovedBy', 'Approved by'), @('Window', 'Change window'), @('Notes', 'Notes'))) {
-            $l = New-Object System.Windows.Forms.Label; $l.Text = $spec[1] + $(if ($required -contains $spec[0]) { ' *:' } else { ':' }); $l.Location = New-Object System.Drawing.Point(12, ($y + 3)); $l.AutoSize = $true
-            if ($spec[0] -eq 'System') {
-                $box = New-Object System.Windows.Forms.ComboBox; $box.DropDownStyle = 'DropDown'
-                foreach ($v in @($script:Config.ChangeSystems)) { if ($v) { [void]$box.Items.Add([string]$v) } }
-            } else { $box = New-Object System.Windows.Forms.TextBox }
-            $box.Location = New-Object System.Drawing.Point(270, $y); $box.Width = 340
-            if ($spec[0] -eq 'Notes') { $box.Multiline = $true; $box.Height = 70; $box.ScrollBars = 'Vertical' }
-            # the last record is offered again (one change window is typed once) - but never its MAINTENANCE marker
-            if ($last -and $last.PSObject.Properties[$spec[0]] -and -not ($spec[0] -eq 'Ref' -and $last.Maintenance)) { $box.Text = [string]$last.($spec[0]) }
-            $dlg.Controls.Add($l); $dlg.Controls.Add($box); $fields[$spec[0]] = $box
-            $y += 34
-        }
-        # the change system of the Settings tab is filled in every time
-        if ($script:Config.ChangeSystem) { $fields['System'].Text = [string]$script:Config.ChangeSystem }
-        $maint = $null
-        if ($policy -eq 'Maintenance') {
-            $maint = New-Object System.Windows.Forms.CheckBox
-            $maint.Text = 'Maintenance activity - no change required'; $maint.AutoSize = $true
-            if ($script:Gui['Tips']) { $script:Gui['Tips'].SetToolTip($maint, 'Recorded as MAINTENANCE: no change reference needed') }
-            $maint.Location = New-Object System.Drawing.Point(270, ($y + 40)); $maint.Tag = $fields['Ref']
-            $maint.Add_CheckedChanged({ $this.Tag.Enabled = -not $this.Checked })
-            if ($last -and $last.Maintenance) { $maint.Checked = $true }
-            $dlg.Controls.Add($maint)
-        }
-        $bar = New-DialogButtonBar -Dialog $dlg -Buttons @(@{ Text = 'Record and continue'; Result = 'OK'; Width = 150 }, @{ Text = 'Cancel'; Result = 'Cancel' }) -Hint 'Cancel = nothing is changed'
-        $dlg.AcceptButton = $null; $dlg.CancelButton = $bar.Buttons[1]   # Enter must not approve a change by accident
-        $dlg.ActiveControl = $fields['Ref']
-        $answer = $dlg.ShowDialog($script:Gui['Form'])
-        $isMaint = ($maint -and $maint.Checked)
-        $rec = New-ChangeRecord -Ref $fields['Ref'].Text -System $fields['System'].Text -ApprovedBy $fields['ApprovedBy'].Text -Window $fields['Window'].Text -Notes $fields['Notes'].Text -Maintenance:$isMaint
-        $dlg.Dispose()
+        $st = New-ChangeRecordForm -Action $Action -Servers $Servers -Items $Items -Policy $policy -Last $last
+        $answer = $st.Form.ShowDialog($script:Gui['Form'])
+        $isMaint = ($st.Maintenance -and $st.Maintenance.Checked)
+        $rec = New-ChangeRecord -Ref $st.Fields['Ref'].Text -System $st.Fields['System'].Text -ApprovedBy $st.Fields['ApprovedBy'].Text -Window $st.Fields['Window'].Text -Notes $st.Fields['Notes'].Text -Maintenance:$isMaint
+        $st.Form.Dispose()
         if ($answer -ne 'OK') { Write-PatchLog "$Action cancelled at the change record - nothing was changed" 'WARN'; return $null }
         $gaps = @(Get-ChangeRecordGaps -Record $rec)
         if ($gaps.Count -gt 0) {

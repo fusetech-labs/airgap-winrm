@@ -38,6 +38,8 @@
 #  a host that is no workstation, has no public address and is not most likely gone.  What a host answers is
 #  text from outside: of it the status, where it sends the reader on, and the title are read, and the title is
 #  only ever shown and offered as the name of a link.
+#  2026-12-16 (CR44, see CODE-REVIEW.md): in the Portals found window the line beside the heading runs on to a
+#  second line where it is longer than the window is wide.
 #  ---------------------------------------------------------------------
 #  HUMAN REVIEW  (fill in by hand and keep it in the file)
 #  Reviewer   : __________CF____________________   Date : __________15-12-2026____________
@@ -1131,7 +1133,8 @@ function New-PortalFinderForm {
     $dlg.Size = New-Object System.Drawing.Size(1240, 590); $dlg.StartPosition = 'CenterParent'; $dlg.MinimumSize = New-Object System.Drawing.Size(1000, 390)
     $dlg.Font = New-Object System.Drawing.Font('Segoe UI', 9)
     $grid = New-ConsoleGrid -Columns (ConvertTo-GridColumns -Spec @('Name:260', 'Address:350', 'Category:110', 'Found:480*'))
-    $head = New-GridHeader -Heading 'OFFERED' -Detail ''
+    # with both ticks set the line beside the heading is longer than the window is wide: it runs on to a second line
+    $head = New-GridHeader -Heading 'OFFERED' -Detail '' -Wrap
     $bar = New-DialogButtonBar -Dialog $dlg -Buttons @(@{ Text = 'Tick all'; Width = 80 }, @{ Text = 'Untick all'; Width = 80 }, @{ Text = 'OK'; Result = 'OK'; Width = 90; Colour = 'LightGreen' }, @{ Text = 'Cancel'; Result = 'Cancel'; Width = 90 })
     $more = New-Object System.Windows.Forms.Panel; $more.Dock = 'Top'; $more.Height = 54
     $hosts = New-Object System.Windows.Forms.CheckBox

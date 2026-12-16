@@ -42,7 +42,8 @@
 
     # Scheduled-task last-result codes that mean "fine", not "failed":
     #   0 = success, 0x41301 running, 0x41303 never run, 0x41325 queued.  0x41306 (terminated by a user) is NOT fine:
-    #   somebody stopped the job - it shows as a failing task until it runs through
+    #   somebody stopped the job - it shows as a failing task until it runs through.  0x800710E0 (a start refused
+    #   because the task was already running) needs no entry: a task that is running with it is not listed
     TaskOkCodes = @(0, 267009, 267011, 267045)
 
     # Products never reported as dormant (infrastructure that has no process of its own, drivers, runtimes)

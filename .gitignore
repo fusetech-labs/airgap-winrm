@@ -41,6 +41,8 @@ settings/*.json
 settings/*.part
 # each administrator's list of accounts (names only - never a password)
 settings/accounts/
+# the scripts of the tasks made with "Add task..." in Task Scheduler: written by your team for your servers
+tasks/custom/
 
 # Development only (the IDE): the build and test scripts are not part of the published tool
 Build-*.ps1

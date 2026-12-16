@@ -32,14 +32,17 @@
 
 function Get-ToolkitScriptFiles {
     # The tool's own scripts - what Sign-Toolkit.ps1 signs: the launcher and lib\ (loaded at every start), then
-    # Sign-Toolkit.ps1 (run by hand) and the scripts of tasks\ (the toolkit never runs one itself: Task Scheduler on
-    # the Commands tab puts them on servers).  Returns @{ Path; Runs; Loaded }.
+    # Sign-Toolkit.ps1 (run by hand) and the scripts of tasks\ and of the tasks of one's own (the toolkit never runs
+    # one itself: Task Scheduler on the Commands tab puts them on servers).  Returns @{ Path; Runs; Loaded }.
     $lib = Join-Path $script:RootFolder 'lib'
     $out = @([pscustomobject]@{ Path = (Join-Path $script:RootFolder 'Start-WinRMToolkit.ps1'); Runs = $true; Loaded = 'at start' })
     $out += @($script:LibFiles | ForEach-Object { [pscustomobject]@{ Path = (Join-Path $lib $_); Runs = $true; Loaded = 'at start' } })
     $out += [pscustomobject]@{ Path = (Join-Path $script:RootFolder 'Sign-Toolkit.ps1'); Runs = $false; Loaded = 'by hand' }
     $tasks = Join-Path $script:RootFolder 'tasks'
     if (Test-Path -LiteralPath $tasks) { $out += @(Get-ChildItem -LiteralPath $tasks -Filter '*.ps1' -File | Sort-Object Name | ForEach-Object { [pscustomobject]@{ Path = $_.FullName; Runs = $false; Loaded = 'on the servers' } }) }
+    # and the scripts of the tasks made with "Add task..." (82-Commands-TimedTasks.ps1)
+    $custom = Get-CustomTasksFolder
+    if (Test-Path -LiteralPath $custom) { $out += @(Get-ChildItem -LiteralPath $custom -Filter '*.ps1' -File | Sort-Object Name | ForEach-Object { [pscustomobject]@{ Path = $_.FullName; Runs = $false; Loaded = 'on the servers' } }) }
     return $out
 }
 

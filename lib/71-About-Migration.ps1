@@ -479,7 +479,15 @@ function Get-MigrationSettingsItems {
             $said = ''
             if (-not $doc) { $said = 'not readable as JSON - this version would show it as empty'; $it.Tick = $false }
             elseif ($kind -eq 'Applications') { $said = ('{0} application(s)' -f @($doc.Applications | Where-Object { $_ }).Count) }
-            elseif ($kind -eq 'Tasks') { $said = ('the settings of {0} task(s)' -f $(if ($doc.Tasks) { @($doc.Tasks.PSObject.Properties).Count } else { 0 })) }
+            elseif ($kind -eq 'Tasks') {
+                # a task that ships with the toolkit has its settings under its own name; the tasks made with "Add task..." are a list under Custom
+                $taskCount = 0
+                if ($doc.Tasks) {
+                    $taskCount = @($doc.Tasks.PSObject.Properties | Where-Object { $_.Name -ne 'Custom' }).Count
+                    if ($doc.Tasks.PSObject.Properties['Custom'] -and $doc.Tasks.Custom) { $taskCount += @($doc.Tasks.Custom.List | Where-Object { $_ }).Count }
+                }
+                $said = ('the settings of {0} task(s)' -f $taskCount)
+            }
             else { $said = ('{0} link(s)' -f @($doc.Portals | Where-Object { $_ }).Count) }
             $it.'What differs' = (@([string]$it.'What differs', $said) | Where-Object { $_ }) -join ': '
         }
@@ -496,6 +504,13 @@ function Get-MigrationSettingsItems {
             $it.'What differs' = (@([string]$it.'What differs', $said) | Where-Object { $_ }) -join ': '
         }
         $items += $it
+    }
+    # the scripts of the tasks made with "Add task..." in Task Scheduler (82-Commands-TimedTasks.ps1): tasks.json names
+    # them, and a task whose script is not here cannot be deployed
+    if ($Paths.Root) {
+        foreach ($f in @(Get-ChildItem -LiteralPath (Join-Path $Paths.Root 'tasks\custom') -Filter '*.ps1' -File -ErrorAction SilentlyContinue | Sort-Object Name)) {
+            $items += Get-MigrationFileItem -Step 'Settings' -From $f.FullName -To (Join-Path (Get-CustomTasksFolder) $f.Name) -Item ('tasks\custom\' + $f.Name)
+        }
     }
     $runs =Read-MigrationJson -Path (Join-Path $Paths.Settings 'patch-runs.json')
     if ($runs) {
@@ -1209,7 +1224,10 @@ function Invoke-MigrationRerun {
                 $rows += New-MigrationFinding -Result 'Read' -Area 'Settings' -Item $leaf -Detail ('{0} application(s)' -f $apps.Count)
                 if ($gone.Count -gt 0) { $rows += New-MigrationFinding -Result 'No such server' -Area 'Settings' -Item $leaf -Detail ('applications name {0} server(s) that no list here names: {1}' -f $gone.Count, (Format-MigrationNames -Names $gone)) -Light 'Amber' }
             } elseif ($kind -eq 'Tasks') {
-                $told = @(foreach ($oneTask in @(Get-TaskCatalogue)) { '{0}: sends to {1}' -f $oneTask.Name, (Get-TaskTargetText -Settings (Get-TaskSettings -TaskId $oneTask.Id)) })
+                $told = @(foreach ($oneTask in @(Get-TaskCatalogue)) {
+                    if (Test-TimedTask -Task $oneTask) { '{0}: runs {1}' -f $oneTask.Name, (Get-TaskSchedule -Task $oneTask).Text } else { '{0}: sends to {1}' -f $oneTask.Name, (Get-TaskSendsToText -TaskId $oneTask.Id) } })
+                $unfound = @(Get-TaskCatalogue | Where-Object { [string]$_.Kind -eq 'Custom' -and -not (Get-CustomTaskScript -Task $_).Found } | ForEach-Object { [string]$_.Name })
+                if ($unfound.Count -gt 0) { $rows += New-MigrationFinding -Result 'No script' -Area 'Settings' -Item $leaf -Detail ('{0} task(s) have no script in tasks\custom here and cannot be deployed: {1}' -f $unfound.Count, (Format-MigrationNames -Names $unfound)) -Light 'Amber' }
                 $rows += New-MigrationFinding -Result 'Read' -Area 'Settings' -Item $leaf -Detail ($told -join '; ')
             } else {
                 $links = @(Get-SavedPortals)
@@ -1736,11 +1754,35 @@ function Get-MigrationItemDetails {
     elseif ($Entry.Step -eq 'Settings' -and [string]$Entry.Item -eq 'tasks.json' -and $Entry.State -ne 'Same') {
         $doc = Read-MigrationJson -Path ([string]$Entry.From)
         if ($doc -and $doc.Tasks) {
-            $rows = @(@($doc.Tasks.PSObject.Properties) | ForEach-Object {
-                $ticks = 'as the data file has them'
-                if ($null -ne $_.Value.Categories) { $ticks = ('{0} ticked' -f @($_.Value.Categories).Count) }
-                [pscustomobject]@{ Task = [string]$_.Name; 'Sends to' = (Get-TaskTargetText -Settings $_.Value); Categories = $ticks; Saved = [string]$doc.Saved; By = [string]$doc.SavedBy } })
-            $sections += @{ Heading = 'The task settings of the previous version'; Rows = $rows; Columns = @('Task', 'Sends to', 'Categories', 'Saved', 'By'); NoWrap = @('Saved') }
+            # a file of version 2.5 holds one syslog server for a task; a later one a list of destinations, each with
+            # who sends to it - and, under DailyCheck and Custom, the tasks that run at a time (82-Commands-TimedTasks.ps1)
+            $rows = @(); $listed = $false
+            foreach ($oneTask in @($doc.Tasks.PSObject.Properties)) {
+                if (-not $oneTask.Value -or [string]$oneTask.Name -in 'DailyCheck', 'Custom') { continue }
+                if ($oneTask.Value.PSObject.Properties['Destinations']) { $listed = $true }
+                $all = @(ConvertTo-TaskDestinationList -Saved $oneTask.Value)
+                foreach ($d in $all) {
+                    $ticks = 'as the data file has them'
+                    if ($null -ne $d.Categories) { $ticks = ('{0} ticked' -f @($d.Categories).Count) }
+                    $rows += [pscustomobject]@{ Task = [string]$oneTask.Name; Destination = (Get-TaskDestinationName -Destination $d); 'Sends to' = (Get-TaskTargetText -Settings $d); Categories = $ticks
+                        For = (Get-TaskAssignmentText -Destination $d -Alone:($all.Count -eq 1)); Saved = [string]$doc.Saved; By = [string]$doc.SavedBy }
+                }
+            }
+            $columns = @('Task', 'Sends to', 'Categories', 'Saved', 'By')
+            if ($listed) { $columns = @('Task', 'Destination', 'Sends to', 'Categories', 'For', 'Saved', 'By') }
+            $sections += @{ Heading = 'The task settings of the previous version'; Rows = $rows; Columns = $columns; NoWrap = @('Saved') }
+            $timedRows = @()
+            if ($doc.Tasks.PSObject.Properties['DailyCheck'] -and $doc.Tasks.DailyCheck) {
+                $timedRows += [pscustomobject]@{ Task = 'Daily check'; Runs = ('every day at {0}' -f [string]$doc.Tasks.DailyCheck.At); 'What it is for' = ''; Added = ''; By = '' }
+            }
+            if ($doc.Tasks.PSObject.Properties['Custom'] -and $doc.Tasks.Custom) {
+                foreach ($ownTask in @($doc.Tasks.Custom.List | Where-Object { $_ })) {
+                    $ownRecord = ConvertTo-CustomTask -Saved $ownTask
+                    $timedRows += [pscustomobject]@{ Task = [string]$ownRecord.Id; Runs = (Get-TaskSchedule -Task ([pscustomobject]@{ Kind = 'Custom'; Record = $ownRecord })).Text; 'What it is for' = [string]$ownRecord.About
+                        Added = [string]$ownRecord.AddedAt; By = [string]$ownRecord.AddedBy }
+                }
+            }
+            if ($timedRows.Count -gt 0) { $sections += @{ Heading = 'The tasks that run at a time, in the previous version'; Rows = $timedRows; Columns = @('Task', 'Runs', 'What it is for', 'Added', 'By'); NoWrap = @('Added') } }
         }
     }
     return @{ Facts = $facts; Sections = $sections }

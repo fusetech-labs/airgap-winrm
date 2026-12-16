@@ -1364,7 +1364,7 @@ function Set-CollectorNotAsked {
     }
     if ($touched.Count -gt 0) {
         Clear-CheckRowCache -Servers $touched
-        if ($Name -notin 'Command', 'LoggedOn', 'HostNames') {
+        if ($Name -notin 'Command', 'LoggedOn', 'HostNames', 'DailyFetch') {
             Set-StateDirty -Server $touched
             if (-not $script:Gui['StateTimer']) { $null = Save-DirtyStates -All }
         }
@@ -1568,7 +1568,7 @@ function Invoke-Collector {
     Clear-CheckRowCache -Servers @($store.Keys | Where-Object { $asked -contains $_ })   # only these servers' rows are stale now
     # the results of this run go to state\servers\ (14-State.ps1): the window's timer writes them a few files at a time; with
     # no window they are written now
-    if ($Name -notin 'Command', 'LoggedOn', 'HostNames') {   # a command's answer, the people logged on before a reboot and the names a server's DNS gave Find hosts are of the moment: never saved
+    if ($Name -notin 'Command', 'LoggedOn', 'HostNames', 'DailyFetch') {   # a command's answer, the people logged on before a reboot, the names a server's DNS gave Find hosts and a daily check's results file on its way in are of the moment: never saved
         Set-StateDirty -Server @($store.Keys | Where-Object { $asked -contains $_ })
         if (-not $script:Gui['StateTimer']) { $null = Save-DirtyStates -All }
     }

@@ -28,6 +28,9 @@
 #  unchanged in behaviour; grid/banner/toolbar helpers and the generic details window added.
 #  Full code review of version 2.5, 2026-12-14 (CR36, see CODE-REVIEW.md).  Changed here: CR36-07 a
 #  read-only action started inside another leaves what the outer one said of its repaint (Invoke-GuiAction).
+#  2026-12-16 (CR44, see CODE-REVIEW.md): a heading strip can let its detail run on to further lines
+#  (New-GridHeader -Wrap, Set-GridHeaderWrap); the hint of a button bar ends where its buttons begin
+#  (New-DialogButtonBar).
 #  ---------------------------------------------------------------------
 #  HUMAN REVIEW  (fill in by hand and keep it in the file)
 #  Reviewer   : ________cf______________________   Date : __30-10-2026____________
@@ -822,7 +825,9 @@ function Show-UnelevatedHelp {
 function New-GridHeader {
     # A heading strip above a grid: bold heading on the left, live detail text (counts) in grey after it, a rule
     # underneath.  Dock Top - add it to the grid's parent AFTER the grid and BringToFront the grid (dock order).
-    param([string]$Heading, [string]$Detail = '', [string]$Tip = '')
+    # -Wrap, for a detail that can be longer than the strip is wide: it runs on to further lines and the strip grows
+    # with it (Set-GridHeaderWrap).  Without it a detail is one line, cut where the strip ends.
+    param([string]$Heading, [string]$Detail = '', [string]$Tip = '', [switch]$Wrap)
     $panel = New-Object System.Windows.Forms.Panel
     $panel.Dock = 'Top'; $panel.Height = 26; $panel.BackColor = 'WhiteSmoke'
     $rule = New-Object System.Windows.Forms.Panel; $rule.Dock = 'Bottom'; $rule.Height = 1; $rule.BackColor = 'Silver'
@@ -833,7 +838,25 @@ function New-GridHeader {
     $detailLabel.Text = $Detail; $detailLabel.AutoSize = $true; $detailLabel.ForeColor = 'DimGray'; $detailLabel.Location = New-Object System.Drawing.Point(($headLabel.PreferredWidth + 18), 7)
     $panel.Controls.AddRange(@($rule, $headLabel, $detailLabel))
     if ($Tip) { $script:Gui['Tips'].SetToolTip($headLabel, $Tip); $script:Gui['Tips'].SetToolTip($detailLabel, $Tip) }
+    if ($Wrap) {
+        $panel.Tag = $detailLabel
+        $panel.Add_Resize({ Set-GridHeaderWrap -Panel $this })
+        $detailLabel.Add_TextChanged({ Set-GridHeaderWrap -Panel $this.Parent })
+    }
     return @{ Panel = $panel; Title = $headLabel; Info = $detailLabel }
+}
+
+function Set-GridHeaderWrap {
+    # The detail of a heading strip made with -Wrap: no wider than the strip, on as many lines as its text takes,
+    # and the strip as high as that - with one line, the height every strip has.  The label says itself how high its
+    # text is at that width: it measures the way it draws.
+    param($Panel)
+    if (-not $Panel -or -not ($Panel.Tag -is [System.Windows.Forms.Label])) { return }
+    $info = $Panel.Tag
+    $wide = [Math]::Max(120, $Panel.ClientSize.Width - $info.Left - 8)
+    if ($info.MaximumSize.Width -ne $wide) { $info.MaximumSize = New-Object System.Drawing.Size($wide, 0) }
+    $high = [Math]::Max(26, $info.Top + $info.GetPreferredSize($info.MaximumSize).Height - 2)
+    if ($Panel.Height -ne $high) { $Panel.Height = $high }
 }
 
 # ---------------------------------------------------------------------
@@ -972,6 +995,7 @@ function New-DialogButtonBar {
     # is docked, and a button placed at X 880 in it ends up far outside the dialog (field finding, 2026-10-19).
     # $Buttons: @{ Text; Result ('OK', 'Cancel', 'Yes', 'No' - optional); Width, Colour, Tip (optional) }, left to right.
     # Every button wears the toolkit's flat face (Set-ButtonFace), grey unless a colour is asked for.
+    # -Hint: a line of grey text on the left (the first control of the panel; some dialogs write their status into it).
     # Returns @{ Panel; Buttons } with the Button objects in the same order.
     param($Dialog, [object[]]$Buttons, [int]$Height = 44, [string]$Hint = '')
     $bar = New-Object System.Windows.Forms.Panel
@@ -995,6 +1019,12 @@ function New-DialogButtonBar {
         $bar.Controls.Add($b)
         $made = @($b) + $made
         $x -= 10
+    }
+    if ($Hint) {
+        # the hint ends where the buttons begin, and goes on doing so when the dialog is resized: a text that is
+        # longer - a path it reports, or a dialog drawn narrow - ends in "..." there and shows whole as a tip
+        $lbl.AutoSize = $false; $lbl.AutoEllipsis = $true
+        $lbl.Size = New-Object System.Drawing.Size(([Math]::Max(40, $x - 10)), 18); $lbl.Anchor = 'Top, Left, Right'
     }
     $Dialog.Controls.Add($bar)
     return @{ Panel = $bar; Buttons = $made }
@@ -1351,6 +1381,8 @@ function Show-ToolkitGui {
         if ($script:Gui['LoadOnShow']) { $script:Gui['LoadOnShow'] = $false; try { Show-SavedResultsLoading } catch { Write-PatchLog ("Loading last data failed: {0}" -f (Get-ShortError $_)) 'ERROR' } }
         # only now does the session timer take in what other windows write: the window has read the files itself
         Start-SessionResultsWatch -Stamp $stampBefore
+        # the servers that have the daily check are asked for its results, a moment from now (82-Commands-TimedTasks.ps1)
+        try { Start-DailyCheckAutoFetch } catch { Write-PatchLog ("The results of the daily check were not asked for: {0}" -f (Get-ShortError $_)) 'WARN' }
     })
     # Closing the window while an action runs would cut a copy short or leave a watched install unrecorded: refused.
     $form.Add_FormClosing({
@@ -1419,6 +1451,7 @@ function Show-ToolkitGui {
         try { $stateTimer.Stop(); $stateTimer.Dispose(); $script:Gui.Remove('StateTimer'); $null = Save-DirtyStates -All } catch { }
         try { $st = $script:Gui['SessionTimer']; if ($st) { $st.Stop(); $st.Dispose(); $script:Gui.Remove('SessionTimer') }; Stop-ToolkitSession } catch { }   # this window leaves the list of open windows
         try { $rt = $script:Gui['RebootWatchTimer']; if ($rt) { $rt.Stop(); $rt.Dispose(); $script:Gui.Remove('RebootWatchTimer') }; Stop-RebootWatch } catch { }   # the servers still looked for after a reboot are named in the log
+        try { $dt = $script:Gui['DailyFetchTimer']; if ($dt) { $dt.Stop(); $dt.Dispose(); $script:Gui.Remove('DailyFetchTimer') } } catch { }   # a fetch of the daily check that was still waiting for its turn does not come
         $form.Dispose()
         # When the launcher was dot-sourced ($NoGui), $script: is the console's own scope - do not leave a password behind.
         if (Test-AccountsHeld) { Clear-PatcherCredential }

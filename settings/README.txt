@@ -39,10 +39,15 @@ password and no licence key belongs in it: the tab has no box for one,
 and a licence row says where the key is kept instead.
 
 tasks.json (beside it) holds the settings of the tasks of Task Scheduler
-on the Commands tab: for "Windows events to syslog" the syslog server,
-the port and protocol, the format of a message, its limits and the
-ticked categories of events.  No password belongs in it: the task runs
-as SYSTEM.
+on the Commands tab: for "Windows events to syslog" its destinations -
+for each the syslog server, the port and protocol, the format of a
+message, its limits, the ticked categories of events, and the group
+files and servers that send to it; for "Daily check" when it runs and
+whether its results are fetched when the toolkit starts; and the tasks
+made with "Add task...", for each its name, what it is for, when it
+runs and who added it.  The script of such a task is not in the file:
+it is tasks\custom\<name>.ps1.  No password belongs in it: every task
+runs as SYSTEM.
 
 applications.json, portals.json and tasks.json are shared by everybody
 who uses this toolkit folder, and each is written by its own window:

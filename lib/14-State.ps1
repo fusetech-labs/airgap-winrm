@@ -63,9 +63,10 @@ function Get-StateFilePath {
 
 function Get-PersistedCollectors {
     # Every collector's table is kept except a command's answer (the Commands console shows the last answer of a session only),
-    # the people logged on to a server about to restart (06-Install.ps1: read for that reboot, of no use afterwards) and the
-    # names a server's DNS gave Find hosts (94-Networks-Hosts.ps1: of that search)
-    return @($script:Results.Keys | Where-Object { $_ -notin 'Command', 'LoggedOn', 'HostNames' } | Sort-Object)
+    # the people logged on to a server about to restart (06-Install.ps1: read for that reboot, of no use afterwards), the
+    # names a server's DNS gave Find hosts (94-Networks-Hosts.ps1: of that search) and the results file of a daily check on
+    # its way in (82-Commands-TimedTasks.ps1: what it holds is kept as the results of the checks themselves)
+    return @($script:Results.Keys | Where-Object { $_ -notin 'Command', 'LoggedOn', 'HostNames', 'DailyFetch' } | Sort-Object)
 }
 
 function Set-ResultFailure {
@@ -318,12 +319,12 @@ function Merge-StateDocument {
         $tookOne = $false
         foreach ($n in $Names) {
             $have = $script:Results[$c][$n]
-            if ($have -and ($have.Checked -is [datetime]) -and $have.Checked -ge $a.At) {
+            if ($have -and ($have.Checked -is [datetime]) -and $have.Checked -ge $a.At) { continue }   # what is here is as new as that failed attempt, or newer: it stands
+            if ($have -and $have.Reachable) {
                 # good data here, older than that failed attempt: mark it, unless a later attempt is already on it
-                if ($have.Reachable -and -not ($have.PSObject.Properties['LastAttempt'] -and ($have.LastAttempt -is [datetime]) -and $have.LastAttempt -ge $a.At)) { Set-ResultFailure -Result $have -Reason ([string]$a.Error) -At $a.At; $tookOne = $true }
+                if (-not ($have.PSObject.Properties['LastAttempt'] -and ($have.LastAttempt -is [datetime]) -and $have.LastAttempt -ge $a.At)) { Set-ResultFailure -Result $have -Reason ([string]$a.Error) -At $a.At; $tookOne = $true }
                 continue
             }
-            if ($have -and $have.Reachable) { Set-ResultFailure -Result $have -Reason ([string]$a.Error) -At $a.At; $tookOne = $true; continue }
             $script:Results[$c][$n] = [pscustomobject]@{ Computer = $n; Reachable = $false; Error = [string]$a.Error; Checked = $a.At }
             $tookOne = $true
         }

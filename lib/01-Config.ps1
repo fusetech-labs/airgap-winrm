@@ -73,7 +73,8 @@ $script:Config = @{
     SettingsFile   = $(if ($script:SettingsFileOverride) { $script:SettingsFileOverride } else { Join-Path $script:RootFolder 'settings\settings.json' })   # what the Settings tab saved (git-ignored); $script:SettingsFileOverride, when set before this loads, wins
     ApplicationsFile = ''        # 2.5: the applications the administrators named on the Networks tab, and the migration strategy recorded for each (92-Networks-Applications.ps1); empty = applications.json beside the settings file
     PortalsFile    = ''          # 2.5: the links, support details and licences of the Shared Links tab (95-Console-SharedLinks.ps1); empty = portals.json beside the settings file.  No password or licence key is kept in it
-    TasksFile      = ''          # 2.5: what the scheduled tasks of Task Scheduler send, and where to (81-Commands-Tasks.ps1); empty = tasks.json beside the settings file
+    TasksFile      = ''          # 2.5: the settings of the scheduled tasks of Task Scheduler (81-Commands-Tasks.ps1, 82-Commands-TimedTasks.ps1); empty = tasks.json beside the settings file
+    CustomTasksFolder = ''       # where the scripts of the tasks made with "Add task..." are kept (82-Commands-TimedTasks.ps1); empty = tasks\custom in the toolkit folder
     DefaultSoeStandard = 'default'   # soe\default.json applies to every group without a "# soe: <name>" line in its file
 
     # ---- Patch types = sub-folders of patches\.  'install' = the tool installs them (MSU/CAB via DISM),

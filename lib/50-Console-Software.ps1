@@ -44,6 +44,8 @@
 #  packages cell counts an update that waits for a task running on the
 #  server, and never says "none installed" of a server that has the
 #  product of a blocked installer.
+#  2026-12-16 (CR44, see CODE-REVIEW.md): the three lines at the head of
+#  the Register window take the height they need.
 #  ---------------------------------------------------------------------
 #  HUMAN REVIEW  (fill in by hand and keep it in the file)
 #  Reviewer   : _______cf_______________________   Date : __30-10-2026____________
@@ -1278,11 +1280,14 @@ function Show-SoftwareRegisterDialog {
     $inside = (@($Facts.ProductName, $Facts.ProductVersion) | Where-Object { $_ }) -join ' '
     if ($Facts.Manufacturer) { $inside += ' (' + $Facts.Manufacturer + ')' }
     if (-not $inside) { $inside = 'nothing - fill the fields in by hand' }
+    # three lines, more where a long folder or signer wraps: the label takes the height its text needs, and the
+    # fields start under it - the preview at the foot has what is left
     $info = New-Object System.Windows.Forms.Label
-    $info.Location = New-Object System.Drawing.Point(12, 10); $info.Size = New-Object System.Drawing.Size(740, 54)
+    $info.Location = New-Object System.Drawing.Point(12, 10); $info.UseMnemonic = $false
     $info.Text = ("software\{0}  ({1} MB)`r`nSignature: {2}`r`nThe file says: {3}" -f $where, $Detected.SizeMB, $signText, $inside)
-    $dlg.Controls.Add($info)
-    $lay = @{ Y = 72 }
+    $dlg.Controls.Add($info)   # on its window first: the label measures its text with the font it draws it with
+    $info.Size = New-Object System.Drawing.Size(740, ([Math]::Max(54, $info.GetPreferredSize((New-Object System.Drawing.Size(740, 0))).Height)))
+    $lay = @{ Y = $info.Bottom + 8 }
     $add = {
         param([string]$Key, [string]$Caption, $Control, [int]$Width = 520, [string]$Tip = '')
         $l = New-Object System.Windows.Forms.Label; $l.Text = $Caption; $l.Location = New-Object System.Drawing.Point(12, ($lay.Y + 4)); $l.Size = New-Object System.Drawing.Size(215, 20)

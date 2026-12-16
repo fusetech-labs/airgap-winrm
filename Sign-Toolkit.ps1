@@ -85,8 +85,8 @@ function Get-LauncherLibFiles {
 
 function Get-ScriptsToSign {
     # The tool's own scripts: the launcher, this script, the lib files the launcher loads and the scripts of tasks\
-    # (Task Scheduler on the Commands tab puts those on servers).  A lib\*.ps1 the launcher does not list is not
-    # signed.
+    # and tasks\custom (Task Scheduler on the Commands tab puts those on servers).  A lib\*.ps1 the launcher does not
+    # list is not signed.
     $files = @(foreach ($name in 'Start-WinRMToolkit.ps1', 'Sign-Toolkit.ps1') { $p = Join-Path $root $name; if (Test-Path -LiteralPath $p) { Get-Item -LiteralPath $p } })
     $lib = Join-Path $root 'lib'
     $listed = @(Get-LauncherLibFiles)
@@ -102,6 +102,9 @@ function Get-ScriptsToSign {
     }
     $tasks = Join-Path $root 'tasks'
     if (Test-Path -LiteralPath $tasks) { $files += @(Get-ChildItem -LiteralPath $tasks -Filter '*.ps1' -File) }
+    # the scripts of the tasks made with "Add task..." in Task Scheduler, where they are kept by default
+    $custom = Join-Path $tasks 'custom'
+    if (Test-Path -LiteralPath $custom) { $files += @(Get-ChildItem -LiteralPath $custom -Filter '*.ps1' -File) }
     return @($files | Sort-Object FullName)
 }
 
