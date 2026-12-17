@@ -83,6 +83,23 @@ entries are headed *Download Toolkit*.
 - **Saved results: a failed check that is older than a good one.** A results file that holds only a failed
   attempt of a check marked the good result of that check in the window as *latest check failed* - also where
   the good result was the newer of the two. The newer one now stands as it is.
+- **Software console: UNINSTALL with a product highlighted and none ticked.** A row of the inventory list that is
+  highlighted is not ticked - the box is at the left of the row - and **UNINSTALL** answered only *Tick at least
+  one product*. It now names the highlighted products and offers to tick them: **OK** ticks them and goes on to
+  the removal plan, **Cancel** leaves the list as it is. With nothing ticked and nothing highlighted the pop-up
+  says where the box is.
+- **Software console: why nothing is removed.** Where the tool removes none of the ticked products - a product
+  that reads *by hand*, *Protected* or *SOE*, or one that is gone - the pop-up *Nothing to do* names each
+  product, the servers it is on and the reason; before, it sent the operator to the log.
+- **Software console: an `.msi` over a copy from the vendor's `.exe` installer.** Windows Installer upgrades only
+  what it installed itself, so an `.msi` that carries the product's files does not take over a copy that another
+  installer registered: it goes in beside it - two entries in Programs and Features for one folder, where
+  removing either takes the other's files. The tool offered **UPDATE** on such a server and reported the result
+  as OK (the `.msi` of Notepad++ over a copy from its `.exe`). The server's cell now reads **Remove 8.9.3 first**,
+  as it does where an `.msi` refuses such a copy itself, and neither INSTALL nor UPDATE is offered until that copy
+  is removed; the inventory row and the Register form's preview say the same. An `.msi` that only starts another
+  setup program (Firefox, Chrome, Edge) is not held back. Whether an `.msi` brings its own entry is read from
+  the file once and kept with its vetting.
 
 ## [2.5.0] - 11/12/2026
 

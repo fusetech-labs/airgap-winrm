@@ -1294,17 +1294,23 @@ function Get-SoftwareRows {
             }
             $rule = $ruleFor[$r.Product]
             # the library's package for this product: its Match covers the name, or its .msi names this very Uninstall key
-            # as the copy of another installer - the package's version is at hand either way.  Held = this copy is such
-            # a one: the .msi does not run over it (Get-SoftwareVerdict reads 'Remove x first' on that server)
+            # as the copy of another installer - the package's version is at hand either way.  Held = this copy holds the
+            # server back (Get-SoftwareVerdict reads 'Remove x first' there): 'refused' where the .msi names it and does
+            # not run over it, 'beside' where the .msi lists the product under its own entry and Windows Installer did
+            # not register this copy - the .msi would go in beside it.
             $pk = $null
             if ($libPackages.Count -gt 0) {
-                $pkKey = $r.Product + '|' + $r.KeyName + '|' + $r.Hive
+                $pkKey = $r.Product + '|' + $r.KeyName + '|' + $r.Hive + '|' + $r.Msi
                 if (-not $packageFor.ContainsKey($pkKey)) {
                     $hit = $null
                     foreach ($lp in $libPackages) {
                         $named = $false
                         if ($r.KeyName) { foreach ($rk in @($lp.Keys)) { if ([string]$r.KeyName -ieq [string]$rk.Key -and (-not $r.Hive -or -not $rk.Hive -or [string]$r.Hive -eq [string]$rk.Hive)) { $named = $true; break } } }
-                        if ($named -or ($lp.Match -and $r.Product -like $lp.Match)) { $hit = @{ Package = $lp; Held = $named }; break }
+                        if ($named -or ($lp.Match -and $r.Product -like $lp.Match)) {
+                            $held = ''
+                            if ($named) { $held = 'refused' } elseif ($lp.OwnEntry -and $r.KeyName -and [string]$r.Msi -ne '1') { $held = 'beside' }
+                            $hit = @{ Package = $lp; Held = $held }; break
+                        }
                     }
                     $packageFor[$pkKey] = $hit
                 }
@@ -1314,7 +1320,7 @@ function Get-SoftwareRows {
             # be compared - the rule the Software console's own verdict keeps (Get-SoftwareVerdict)
             $libState = ''; if ($pk -and [string]$r.Version -match '^\s*[vV]?\d') { $libState = [string](& $cmp $r.Version ('>= ' + $pk.Package.Version)) }
             $libBehind = ''
-            if ($libState -eq 'Below') { $libBehind = ("the software library holds {0} (package '{1}'){2}" -f $pk.Package.Version, $pk.Package.Id, $(if ($pk.Held) { ' - its .msi does not run over this copy: remove it first, then install' } else { '' })) }
+            if ($libState -eq 'Below') { $libBehind = ("the software library holds {0} (package '{1}'){2}" -f $pk.Package.Version, $pk.Package.Id, $(if ($pk.Held -eq 'refused') { ' - its .msi does not run over this copy: remove it first, then install' } elseif ($pk.Held -eq 'beside') { ' - its .msi would go in beside this copy, not over it: remove it first, then install' } else { '' })) }
             $verdict = 'Unknown'; $reason = 'not in data\known-apps.psd1'
             $fleetBest = $fleet[$r.Product.ToLower()]
             $behindFleet = ($fleetBest -and $fleetBest -ne $r.Version -and (& $cmp $r.Version ('>= ' + $fleetBest)) -eq 'Below')

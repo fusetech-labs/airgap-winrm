@@ -135,10 +135,13 @@ B. ANY OTHER PRODUCT - AN MSI WHERE THE VENDOR OFFERS ONE
    6. Match is what says "installed": the name Programs and Features shows. A copy from the vendor's .exe installer
       is often listed under another name than the .msi gives (Wireshark 4.4.2 x64 against Wireshark), so the form
       starts Match wide enough for the names the inventory has, and warns when Match leaves one out.
-   7. An .msi does not always take over a copy that the vendor's .exe installer put there. Where the .msi says so
-      itself (Wireshark's does), the server reads "Remove <version> first": remove that copy - UNINSTALL from the
-      inventory list where its Removal column offers it, by hand on the server where it reads "by hand" - then
-      Check and INSTALL. From then on the .msi updates its own installs.
+   7. An .msi does not take over a copy that the vendor's .exe installer put there: Windows Installer upgrades only
+      what it installed itself. Some refuse to run over such a copy (Wireshark's says so itself); the others would
+      go in beside it - two entries in Programs and Features for one folder. Either way the server reads
+      "Remove <version> first": remove that copy - UNINSTALL from the inventory list where its Removal column
+      offers it, by hand on the server where it reads "by hand" - then Check and INSTALL. From then on the .msi
+      updates its own installs. An .msi that only starts another setup program (Firefox, Chrome, Edge) is not
+      held back: that program updates its own copy.
    8. To take a package out of the library: Software library... > select it > Remove package... It asks first,
       and asks separately whether its installer files are to be deleted from software\. Nothing changes on a
       server; the removed entry is written to the log.
@@ -151,7 +154,8 @@ C. WHICH PRODUCTS NEED ATTENTION
    page and record it as Latest in known-apps.psd1 so every server is judged against it.
 
 D. REMOVING SOFTWARE
-   Tick products in the inventory list, then UNINSTALL. An MSI product is removed with msiexec /x <product code>
+   Tick products in the inventory list (the box at the left of a row; a highlighted row is not ticked), then
+   UNINSTALL. An MSI product is removed with msiexec /x <product code>
    /qn /norestart REBOOT=ReallySuppress; another product with its own QuietUninstallString, with that
    uninstaller's no-restart switches added (Inno Setup /NORESTART /SUPPRESSMSGBOXES, WiX bundles /norestart).
    An uninstaller with no such switch could restart the server by itself: the tool does not run it, and the
@@ -318,6 +322,46 @@ function Get-MsiRefusals {
     return @($out)
 }
 
+function Get-MsiOwnEntry {
+    # Whether an .msi puts the product on the server itself and lists it under its own entry in Programs and Features:
+    # rows in its File table, no ARPSYSTEMCOMPONENT, and no Uninstall key written from its Registry table.  Windows
+    # Installer upgrades only what it registered itself, so such an .msi leaves a copy from another installer where it
+    # is and goes in beside it (Get-SoftwareVerdict holds such a server back).  $false: a wrapper around another setup
+    # program (no File rows: the .msi of Firefox, Chrome or Edge) or an .msi that hides its entry - the entry the
+    # inventory shows is then written by something else, and says nothing about who installed the copy.
+    # $null: the file could not be read.
+    param([string]$Path)
+    $msiApp = $null; $db = $null
+    try {
+        $msiApp = New-Object -ComObject WindowsInstaller.Installer
+        $db = $msiApp.GetType().InvokeMember('OpenDatabase', 'InvokeMethod', $null, $msiApp, @($Path, 0))
+        # the first column of the rows of one query, -Most of them at most (0 = all); an .msi without that table gives none
+        $read = {
+            param([string]$Sql, [int]$Most = 0)
+            $vals = New-Object System.Collections.Generic.List[string]
+            $view = $null
+            try {
+                $view = $db.GetType().InvokeMember('OpenView', 'InvokeMethod', $null, $db, @($Sql))
+                [void]$view.GetType().InvokeMember('Execute', 'InvokeMethod', $null, $view, $null)
+                while ($Most -le 0 -or $vals.Count -lt $Most) {
+                    $rec = $view.GetType().InvokeMember('Fetch', 'InvokeMethod', $null, $view, $null)
+                    if (-not $rec) { break }
+                    $vals.Add([string]$rec.GetType().InvokeMember('StringData', 'GetProperty', $null, $rec, 1))
+                    try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($rec) } catch { }
+                }
+            } catch { }
+            finally { if ($view) { try { [void]$view.GetType().InvokeMember('Close', 'InvokeMethod', $null, $view, $null) } catch { }; try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($view) } catch { } } }
+            return , $vals.ToArray()
+        }
+        if ((& $read 'SELECT `File` FROM `File`' 1).Count -eq 0) { return $false }
+        if (@((& $read "SELECT ``Value`` FROM ``Property`` WHERE ``Property`` = 'ARPSYSTEMCOMPONENT'") | Where-Object { $_ }).Count -gt 0) { return $false }
+        if (@((& $read 'SELECT `Source` FROM `CustomAction`') | Where-Object { $_ -eq 'ARPSYSTEMCOMPONENT' }).Count -gt 0) { return $false }
+        if (@((& $read 'SELECT `Key` FROM `Registry`') | Where-Object { $_ -match '(?i)\\CurrentVersion\\Uninstall(\\|$)' }).Count -gt 0) { return $false }
+        return $true
+    } catch { return $null }
+    finally { foreach ($com in @($db, $msiApp)) { if ($com) { try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($com) } catch { } } } }
+}
+
 function Get-SoftwareFileVersion {
     # The version an installer file brings: from its name (VersionRegex, groups joined by dots), from inside the .msi, or the .exe's ProductVersion.
     param($Package, $File)
@@ -410,7 +454,8 @@ function Get-SoftwarePackageFiles {
     # Scans software\ - every folder, any name, any depth - and sorts what it finds:
     #   offered  (returned, $script:SoftwareFiles) files a package claims (its folder + FilePattern), vetted, newest version
     #            first per package: Id, Name, Folder, File, FullName, Length, SizeMB, Version, Signature, Signer, Hash,
-    #            Blocked ('' = usable), Package, Refuses (an .msi's own "not over that copy" rules, Get-MsiRefusals)
+    #            Blocked ('' = usable), Package, Refuses (an .msi's own "not over that copy" rules, Get-MsiRefusals),
+    #            OwnEntry (an .msi that lists the product under its own entry, Get-MsiOwnEntry)
     #   detected ($script:SoftwareDetected) .msi / .exe files no package claims yet - its own Register... button turns
     #            one into a package; until then the yellow box under the installer list shows it as NEW
     #   notes    ($script:SoftwareNotOffered) what cannot be used at all, and why
@@ -474,6 +519,12 @@ function Get-SoftwarePackageFiles {
                 else { $info.Refuses = $refused; if (-not $fresh) { $enriched++ } }   # only what was added is worth a write of the cache
                 foreach ($rk in @($info.Refuses | ForEach-Object { [string]$_.Key } | Select-Object -Unique)) { Write-PatchLog ("Software [{0}]: {1} does not install over a copy that another installer registered as '{2}' (the .msi's own launch condition) - such a server reads 'Remove ... first'" -f $id, $f.Name, $rk) 'INFO' }
             }
+            # whether an .msi lists the product under its own entry (Get-MsiOwnEntry) rides along too: a file that could not
+            # be read keeps it unset, and is read again at the next scan
+            if ($f.Extension -ieq '.msi' -and $null -eq $info.OwnEntry) {
+                $ownEntry = Get-MsiOwnEntry -Path $f.FullName
+                if ($null -ne $ownEntry) { $info.OwnEntry = [bool]$ownEntry; if (-not $fresh) { $enriched++ } }
+            }
             # the setup program an .exe names (Get-SetupProgram) rides along the same way: '' = read, the file does not say
             # A file that could not be read keeps Setup unset: it is read again at the next scan, and until then it is not
             # run (Get-SoftwarePackageBlock) - "not read" must never pass as "not built with a program that restarts".
@@ -485,7 +536,7 @@ function Get-SoftwarePackageFiles {
                 if (-not $fresh -and ($program.Read -or $unreadWas -ne [string]$program.Unread)) { $enriched++ }
             }
             $block = Get-SoftwarePackageBlock -Package $pkg -Info $info
-            $found.Add([pscustomobject]@{ Id = $id; Name = [string]$pkg.Name; Folder = $rel; File = $f.Name; FullName = $f.FullName; Length = $f.Length; SizeMB = [math]::Round($f.Length / 1MB, 1); Version = [string]$info.Version; Signature = $info.Signature; Signer = $info.Signer; Hash = $info.Hash; Blocked = $block; Package = $pkg; Refuses = @($info.Refuses | Where-Object { $_ }) })
+            $found.Add([pscustomobject]@{ Id = $id; Name = [string]$pkg.Name; Folder = $rel; File = $f.Name; FullName = $f.FullName; Length = $f.Length; SizeMB = [math]::Round($f.Length / 1MB, 1); Version = [string]$info.Version; Signature = $info.Signature; Signer = $info.Signer; Hash = $info.Hash; Blocked = $block; Package = $pkg; Refuses = @($info.Refuses | Where-Object { $_ }); OwnEntry = ($info.OwnEntry -eq $true) })
             # one line per file only when it is new to the tool or blocked - a big library would bury the log at every reload
             if ($block) { Write-PatchLog ("Software [{0}]: {1} version {2} - BLOCKED: {3}" -f $id, $f.Name, $info.Version, $block) 'WARN' }
             elseif ($fresh) { Write-PatchLog ("Software found [{0}]: {1} version {2} ({3} MB)" -f $id, $f.Name, $info.Version, [math]::Round($f.Length / 1MB, 1)) 'INFO' }
@@ -550,7 +601,8 @@ function Read-SoftwareVettingCacheFile {
             $refuses = $null
             if ($e.PSObject.Properties['Refuses']) { $refuses = @(@($e.Refuses) | Where-Object { $_ -and $_.Key } | ForEach-Object { [pscustomobject]@{ Key = [string]$_.Key; Hive = [string]$_.Hive; Message = [string]$_.Message } }) }
             $setup = $null; if ($e.PSObject.Properties['Setup']) { $setup = [string]$e.Setup }   # an .exe's setup program, the same way
-            $map[[string]$e.Key] = @{ Hash = [string]$e.Hash; Signature = [string]$e.Signature; Signer = [string]$e.Signer; Version = [string]$e.Version; Spec = [string]$e.Spec; Refuses = $refuses; Setup = $setup }
+            $ownEntry = $null; if ($e.PSObject.Properties['OwnEntry']) { $ownEntry = [bool]$e.OwnEntry }   # an .msi's own entry, the same way
+            $map[[string]$e.Key] = @{ Hash = [string]$e.Hash; Signature = [string]$e.Signature; Signer = [string]$e.Signer; Version = [string]$e.Version; Spec = [string]$e.Spec; Refuses = $refuses; Setup = $setup; OwnEntry = $ownEntry }
         }
     } catch { Write-PatchLog "Software vetting cache unreadable ($Path - $(Get-ShortError $_)) - every installer is vetted again" 'WARN' }
     return $map
@@ -563,8 +615,9 @@ function Read-SoftwareVettingCache {
     # the server checks the SHA256 and the signature of the staged file itself.
     $map = Read-SoftwareVettingCacheFile -Path (Get-SoftwareVettingCachePath)
     $own = Get-SoftwareVettingCacheWritePath
-    # (its own entry also where the hub's was written before an .msi's refusals were read: they are not read at every start)
-    if ($own -ine (Get-SoftwareVettingCachePath)) { foreach ($e in (Read-SoftwareVettingCacheFile -Path $own).GetEnumerator()) { if (-not $map.ContainsKey($e.Key) -or ($null -eq $map[$e.Key].Refuses -and $null -ne $e.Value.Refuses) -or ($null -eq $map[$e.Key].Setup -and $null -ne $e.Value.Setup)) { $map[$e.Key] = $e.Value } } }
+    # (the spoke's entry also where the hub's was written before the tool read these from the file - an .msi's refusals,
+    # whether it lists the product under its own entry, an .exe's setup program: they are not read at every start)
+    if ($own -ine (Get-SoftwareVettingCachePath)) { foreach ($e in (Read-SoftwareVettingCacheFile -Path $own).GetEnumerator()) { if (-not $map.ContainsKey($e.Key) -or ($null -eq $map[$e.Key].Refuses -and $null -ne $e.Value.Refuses) -or ($null -eq $map[$e.Key].Setup -and $null -ne $e.Value.Setup) -or ($null -eq $map[$e.Key].OwnEntry -and $null -ne $e.Value.OwnEntry)) { $map[$e.Key] = $e.Value } } }
     return $map
 }
 
@@ -574,6 +627,7 @@ function Save-SoftwareVettingCache {
         $e = $script:SoftwareFileCache[$k]
         $row = [ordered]@{ Key = $k; Hash = $e.Hash; Signature = $e.Signature; Signer = $e.Signer; Version = $e.Version; Spec = $e.Spec }
         if ($null -ne $e.Refuses) { $row['Refuses'] = @($e.Refuses) }   # an .msi only
+        if ($null -ne $e.OwnEntry) { $row['OwnEntry'] = [bool]$e.OwnEntry }   # an .msi only
         if ($null -ne $e.Setup) { $row['Setup'] = [string]$e.Setup }    # an .exe only
         [pscustomobject]$row
     })
@@ -1263,6 +1317,20 @@ function Get-SoftwareCommandPreview {
     return $out
 }
 
+function Get-OtherCopyNote {
+    # The Register preview's line for an .msi that lists the product under its own entry: the copies under Match that
+    # Windows Installer did not register - the .msi would go in beside them, so those servers read 'Remove ... first'.
+    # -Rows: the fleet's rows under Match (Get-SoftwareRows).  -RefusedKeys: the Uninstall keys the .msi names itself,
+    # which have a line of their own.  '' where there is no such copy.
+    param([object[]]$Rows, [string[]]$RefusedKeys = @())
+    $others = @(@($Rows) | Where-Object { $_ -and [string]$_.KeyName -and [string]$_.Msi -ne '1' -and @($RefusedKeys) -notcontains [string]$_.KeyName })
+    if ($others.Count -eq 0) { return '' }
+    $names = @($others | ForEach-Object { [string]$_.Product } | Select-Object -Unique)
+    $servers = @($others | ForEach-Object { [string]$_.Server } | Select-Object -Unique).Count
+    $more = ''; if ($names.Count -gt 3) { $more = ', +{0} more' -f ($names.Count - 3) }
+    return ("Other copy:   {0} server(s) have this product from another installer ({1}{2}) - this .msi would go in beside that copy, so such a server reads 'Remove ... first' until it is uninstalled" -f $servers, ((@($names | Select-Object -First 3)) -join ', '), $more)
+}
+
 function Show-SoftwareRegisterDialog {
     # The Register form, and the Edit form (-OriginalId: the package being edited).  Every field is filled from the
     # installer or the entry; the preview underneath shows the command lines that would run, whether the product may be
@@ -1303,11 +1371,13 @@ function Show-SoftwareRegisterDialog {
     & $add 'Folder' 'Folder on this PC:' $folderBox 520 'Where the installer is. The package reads every file in this folder that matches the file pattern.'
     # the names the inventory lists this product under, and the Match that covers them (Get-SoftwareMatchSuggestion): it is
     # first in the Match list, and the preview says when Match leaves one of those names out.  For an .msi, what the file
-    # itself refuses to install over (Get-MsiRefusals) is in the preview too.
+    # itself refuses to install over (Get-MsiRefusals) is in the preview too, and the copies of another installer it would
+    # go in beside (Get-MsiOwnEntry).
     $productName = [string]$Facts.ProductName; if (-not $productName) { $productName = [string]$Draft.Name }
     $suggest = Get-SoftwareMatchSuggestion -ProductName $productName -FleetNames @(Get-FleetProductNames -All)
     $sameNames = @($suggest.Covered) + @($suggest.Missed)
     $refusedKeys = @(); if ($kind -eq 'msi' -and $Detected.FullName) { $refusedKeys = @(Get-MsiRefusals -Path $Detected.FullName | ForEach-Object { [string]$_.Key } | Select-Object -Unique) }
+    $ownEntry = $false; if ($kind -eq 'msi' -and $Detected.FullName) { $ownEntry = ((Get-MsiOwnEntry -Path $Detected.FullName) -eq $true) }
     # for an .exe, the setup program that built it (Get-SetupProgram, read with the other facts): it decides the silent switches
     $setupProgram = $null; $builtWith = ''
     if ($kind -eq 'exe' -and $Detected.FullName) {
@@ -1394,7 +1464,8 @@ function Show-SoftwareRegisterDialog {
         $text.Add(('Offered as:   {0} {1}' -f $d.Name, $(if ($t.Version) { $t.Version } else { '(version not readable)' })))
         # what the fleet already has for this Match: the operator sees at once whether "the version" counts the same way
         # (7z2409 against 24.09 would offer an update for ever)
-        $seen = @(); try { $seen = @(Get-SoftwareRows -Servers @(Get-GridAllKeys -Grid $script:Gui['SoftwareServerGrid']) | Where-Object { $_.Product -like [string]$d.Match } | ForEach-Object { [string]$_.Version } | Where-Object { $_ } | Select-Object -Unique | Select-Object -First 4) } catch { $seen = @() }
+        $under = @(); try { $under = @(Get-SoftwareRows -Servers @(Get-GridAllKeys -Grid $script:Gui['SoftwareServerGrid']) | Where-Object { $_.Product -like [string]$d.Match }) } catch { $under = @() }
+        $seen = @($under | ForEach-Object { [string]$_.Version } | Where-Object { $_ } | Select-Object -Unique | Select-Object -First 4)
         if ($seen.Count -gt 0) {
             $text.Add(('Installed:    {0} (from the last inventory)' -f ($seen -join ', ')))
             # a trailing .0 is not a difference (4.6.9.0 against an installed 4.6.7 compares): Get-VersionShape leaves it out
@@ -1410,6 +1481,8 @@ function Show-SoftwareRegisterDialog {
             $text.Add('              WARNING: the inventory lists this product under the name(s) above and Match leaves them out - on such a server it does not count as installed (INSTALL where UPDATE is meant): ' + $way)
         }
         foreach ($rk in $refusedKeys) { $text.Add(("Refuses:      this .msi does not run over a copy that another installer registered as '{0}' (its own launch condition) - such a server reads 'Remove ... first' until that copy is uninstalled" -f $rk)) }
+        # an .msi with its own entry, and copies under Match that Windows Installer did not register: it would go in beside them
+        if ($ownEntry) { $otherCopy = Get-OtherCopyNote -Rows $under -RefusedKeys $refusedKeys; if ($otherCopy) { $text.Add($otherCopy) } }
         $text.Add(('On a server:  {0}\software\{1}\{2}, run as a one-shot SYSTEM task' -f $script:Config.RemoteStaging.TrimEnd('\'), (Get-SoftwareStageName $d.Id), $(if ($Detected.File) { $Detected.File } else { '<installer>' })))
         $text.Add(('Allowed on:   {0}' -f $(if ($d.Requires) { "'" + $d.Requires + "' machines only" } else { 'any server' })))
         $text.Add(('Trusted:      {0}' -f $(if ($d.AllowUnsigned) { 'unsigned allowed (a signed file that was changed is still refused; the copy on the server must match this file''s SHA256)' } else { 'files signed by ' + (@($d.Signers) -join ' / ') })))
@@ -1547,8 +1620,9 @@ function Get-ServerTaskRows {
 function Get-SoftwareVerdict {
     # THE decision "what would INSTALL / UPDATE do with this installer file on this server?" (the Software twin of
     # Get-PatchVerdict).  Returns Cell, Go, Mode ('Install' / 'Update' / ''), Reason, Light, Installed, Staged.
-    # "Installed?" is answered by the package's Match against the product names; an .msi that names the copy of another
-    # installer it will not run over (the file's Refuses) is held back on a server that has that copy: 'Remove x first'.
+    # "Installed?" is answered by the package's Match against the product names; an .msi is held back on a server with a
+    # copy of the product from another installer - one the .msi names as a copy it will not run over (the file's Refuses),
+    # or one it would go in beside (the file's OwnEntry, a copy Windows Installer did not register): 'Remove x first'.
     # -Products: the server's rows of Get-SoftwareRows when the caller already has them (a grid of hundreds of servers)
     # -ForAction: the plan of an install or a stage reads through Get-ActionResult, so a server whose latest check failed is
     # unreachable here however good the result the grid still shows (the O/S patch plan does the same; review 2026-11-08)
@@ -1584,27 +1658,49 @@ function Get-SoftwareVerdict {
             else { $cell = 'Behind'; $reason = "installed $have is older than $($PackageFile.Version), but software-packages.psd1 does not allow Update for this package"; $light = 'Amber' }
         } elseif ($modes -contains 'Install') { $cell = 'INSTALL ' + $PackageFile.Version; $go = $true; $mode = 'Install'; $reason = 'not installed; the package allows a new install' }   # no amber: a package need not be on every server, the button only offers it
         else { $cell = 'Not installed'; $reason = 'not installed, and the package allows Update only' }
-        # the .msi's own refusal (Get-MsiRefusals): a copy of the product that another installer registered ends it with
-        # error 1603, whatever Match covers - neither INSTALL nor UPDATE is offered until that copy is removed
-        if ($go -and $PackageFile.PSObject.Properties['Refuses']) {
-            $stop = $null; $says = ''
-            foreach ($rf in @($PackageFile.Refuses | Where-Object { $_ })) {
-                foreach ($p in $Products) {
-                    if ([string]$p.KeyName -ine [string]$rf.Key) { continue }
-                    if ($p.Hive -and $rf.Hive -and [string]$p.Hive -ne [string]$rf.Hive) { continue }   # an inventory without the hive: the key name decides
-                    $stop = $p; $says = [string]$rf.Message; break
+        # A copy of the product from another installer holds the server back: neither INSTALL nor UPDATE is offered until
+        # that copy is removed.  Two things tell one:
+        #   the .msi's own refusal (Refuses, Get-MsiRefusals) - it names that copy's Uninstall key and ends with error
+        #   1603 while the key is there, whatever Match covers;
+        #   an .msi that lists the product under its own entry (OwnEntry, Get-MsiOwnEntry), and a product under Match
+        #   that Windows Installer did not register - the .msi upgrades only what Windows Installer installed, so it
+        #   would go in beside that copy: two entries in Programs and Features for one folder, where the removal of
+        #   either takes the other's files.
+        if ($go) {
+            $stop = $null; $lead = ''; $next = 'INSTALL'
+            if ($PackageFile.PSObject.Properties['Refuses']) {
+                $says = ''
+                foreach ($rf in @($PackageFile.Refuses | Where-Object { $_ })) {
+                    foreach ($p in $Products) {
+                        if ([string]$p.KeyName -ine [string]$rf.Key) { continue }
+                        if ($p.Hive -and $rf.Hive -and [string]$p.Hive -ne [string]$rf.Hive) { continue }   # an inventory without the hive: the key name decides
+                        $stop = $p; $says = [string]$rf.Message; break
+                    }
+                    if ($stop) { break }
                 }
-                if ($stop) { break }
+                if ($stop) { $lead = ("'{0}' was installed by another installer of this product, and this .msi does not run while it is there{1}" -f $stop.Product, $(if ($says) { ' (the .msi says: ' + $says + ')' } else { '' })) }
+            }
+            if (-not $stop -and $PackageFile.PSObject.Properties['OwnEntry'] -and $PackageFile.OwnEntry) {
+                $ownCopy = $false
+                foreach ($p in $Products) {
+                    if ($p.Product -notlike [string]$pkg.Match) { continue }
+                    if (-not [string]$p.KeyName) { continue }   # an inventory without the uninstall details does not say who registered the copy
+                    if ([string]$p.Msi -eq '1') { $ownCopy = $true } elseif (-not $stop) { $stop = $p }
+                }
+                if ($stop) {
+                    $lead = ("'{0}' was not installed by Windows Installer. This .msi upgrades only a copy that Windows Installer installed, so it would go in beside that one: a second entry in Programs and Features for the same folder" -f $stop.Product)
+                    if ($ownCopy) { $next = 'UPDATE' }   # a copy from an .msi is there as well: that one is updated once the other is gone
+                }
             }
             if ($stop) {
                 $go = $false; $mode = ''; $light = 'Amber'
                 if (-not $have) { $have = [string]$stop.Version }
                 $cell = ('Remove {0} first' -f $(if ($stop.Version) { $stop.Version } else { 'the old copy' }))
                 # how: UNINSTALL where the tool may run that copy's uninstaller, else by hand (one that could restart the server is never run)
-                $how = 'tick it in the inventory list and UNINSTALL, press Check, then INSTALL'
+                $how = ('tick it in the inventory list and UNINSTALL, press Check, then {0}' -f $next)
                 $removal = Get-UninstallVerdict -Row $stop
-                if (-not $removal.Go) { $how = ('UNINSTALL does not remove that copy (its Removal column reads "{0}"): remove it on the server by hand, press Check, then INSTALL' -f $removal.Cell) }
-                $reason = ("'{0}' was installed by another installer of this product, and this .msi does not run while it is there{1} - {2}" -f $stop.Product, $(if ($says) { ' (the .msi says: ' + $says + ')' } else { '' }), $how)
+                if (-not $removal.Go) { $how = ('UNINSTALL does not remove that copy (its Removal column reads "{0}"): remove it on the server by hand, press Check, then {1}' -f $removal.Cell, $next) }
+                $reason = $lead + ' - ' + $how
             }
         }
         if ($st -and $st.Reachable) {
@@ -1636,8 +1732,9 @@ function Get-SoftwareLibraryFiles {
 function Get-SoftwareLibraryReference {
     # The library as a reference for the currency verdict (Get-SoftwareRows, 20-Console-Patching.ps1): a registered
     # package says which version of its product is at hand.  Per package with a usable installer: its Id, its Match, the
-    # newest usable version, and the Uninstall keys its .msi names as "the same product from another installer"
-    # (Get-MsiRefusals).  Stamp changes when any of that does; the list is rebuilt only after a new scan of software\.
+    # newest usable version, the Uninstall keys its .msi names as "the same product from another installer"
+    # (Get-MsiRefusals), and whether its .msi lists the product under its own entry (Get-MsiOwnEntry).  Stamp changes
+    # when any of that does; the list is rebuilt only after a new scan of software\.
     if ($script:SoftwareLibraryReference -and [object]::ReferenceEquals($script:SoftwareLibraryReference.Source, $script:SoftwareFiles)) { return $script:SoftwareLibraryReference }
     $packages = New-Object System.Collections.Generic.List[object]
     $done = @{}
@@ -1645,9 +1742,10 @@ function Get-SoftwareLibraryReference {
         if (-not $f -or $f.Blocked -or -not $f.Version -or $done.ContainsKey([string]$f.Id)) { continue }
         $done[[string]$f.Id] = $true
         $keys = @(); if ($f.PSObject.Properties['Refuses']) { $keys = @($f.Refuses | Where-Object { $_ -and $_.Key }) }
-        $packages.Add([pscustomobject]@{ Id = [string]$f.Id; Match = [string]$f.Package.Match; Version = [string]$f.Version; Keys = $keys })
+        $ownEntry = [bool]($f.PSObject.Properties['OwnEntry'] -and $f.OwnEntry)
+        $packages.Add([pscustomobject]@{ Id = [string]$f.Id; Match = [string]$f.Package.Match; Version = [string]$f.Version; Keys = $keys; OwnEntry = $ownEntry })
     }
-    $stamp = (@($packages.ToArray() | ForEach-Object { '{0}={1}={2}={3}' -f $_.Id, $_.Match, $_.Version, ((@($_.Keys | ForEach-Object { $_.Key + $_.Hive })) -join ',') }) -join ';')
+    $stamp = (@($packages.ToArray() | ForEach-Object { '{0}={1}={2}={3}={4}' -f $_.Id, $_.Match, $_.Version, ((@($_.Keys | ForEach-Object { $_.Key + $_.Hive })) -join ','), $_.OwnEntry }) -join ';')
     $script:SoftwareLibraryReference = @{ Source = $script:SoftwareFiles; Packages = @($packages.ToArray()); Stamp = $stamp }
     return $script:SoftwareLibraryReference
 }
@@ -2837,6 +2935,29 @@ function Get-RemovalLabel {
     return $label
 }
 
+function Get-ProductServerLines {
+    # Products named in a pop-up of the removal: one entry per product and version with the servers it is on - the
+    # first three by name, the others as a count - so the text is as short for three hundred servers as for three.
+    # -WithReason: the rows' Reason follows on a line of its own, and rows of one product with another reason are
+    # another entry.  The entries come in the order of the rows.
+    param([object[]]$Rows, [switch]$WithReason)
+    $groups = [ordered]@{}
+    foreach ($r in @($Rows)) {
+        $label = ('{0} {1}' -f $r.Product, $r.Version).Trim(); if ([string]$r.Hive -eq '32') { $label += ' (32-bit)' }
+        $why = ''; if ($WithReason) { $why = [string]$r.Reason }
+        $key = $label + '|' + $why
+        if (-not $groups.Contains($key)) { $groups[$key] = [pscustomobject]@{ Label = $label; Why = $why; Servers = (New-Object System.Collections.Generic.List[string]) } }
+        $groups[$key].Servers.Add([string]$r.Server)
+    }
+    foreach ($g in $groups.Values) {
+        $names = @(Get-UniqueNames $g.Servers.ToArray())
+        $on = (@($names | Select-Object -First 3) -join ', '); if ($names.Count -gt 3) { $on += (' and {0} more' -f ($names.Count - 3)) }
+        $line = '{0} - on {1}' -f $g.Label, $on
+        if ($g.Why) { $line += ("`n     " + $g.Why) }
+        $line
+    }
+}
+
 function Get-UninstallPlan {
     # Ticked inventory rows -> plan rows, judged on the FRESH inventory: the product must still be there under the same key
     # in the same hive (a row from an inventory older than the hive field matches either).
@@ -2871,7 +2992,16 @@ function Uninstall-SoftwareOnServers {
     $plan = @(Get-UninstallPlan -Rows @($Rows | Where-Object { $kept -contains $_.Server }))
     foreach ($p in $plan) { $lvl = 'WARN'; if ($p.Go) { $lvl = 'INFO' }; Write-PatchLog ("Plan: {0}  remove {1} {2}  -> {3}" -f $p.Server, $p.Product, $p.Version, $p.Reason) $lvl }
     $todo = @($plan | Where-Object { $_.Go })
-    if ($todo.Count -eq 0) { $null = Show-PatcherMessage -Text 'Nothing to remove - every ticked product is protected, required by the SOE standard, has no silent uninstall the tool can hold back from restarting the server, or is gone. The log has the reason per product.' -Title 'Nothing to do'; return @() }
+    if ($todo.Count -eq 0) {
+        # why, in the pop-up itself: each product with the servers it is on and the reason under it - eight products at
+        # most, the log has every one.  A text of more than 22 lines opens as a window, which then wraps the reasons.
+        $told = @(Get-ProductServerLines -Rows $plan -WithReason)
+        $said = @($told | Select-Object -First 8)
+        $rest = ''; if ($told.Count -gt $said.Count) { $rest = ("`n`n... and {0} more: the log has every one." -f ($told.Count - $said.Count)) }
+        $text = "Nothing to remove - the tool removes none of the ticked products:`n`n{0}{1}" -f ($said -join "`n`n"), $rest
+        $null = Show-PatcherMessage -Title 'Nothing to do' -Text $text -Wrap:(@($text -split "`n").Count -gt 22)
+        return @()
+    }
     $planText = ($plan | ForEach-Object { $what = 'skip'; if ($_.Go) { $what = $_.Method }; '{0,-30} {1,-12} {2} {3}   {4}{5}' -f $_.Server, $what, $_.Product, $_.Version, $_.Reason, $(if ($_.Use) { '   [' + $_.Use.ToUpper() + ']' } else { '' }) }) -join "`n"
     $ok = Show-PatcherMessage -Title 'The removal plan' -Buttons 'OKCancel' -Icon 'Question' -Text ("This is what will be REMOVED (rows marked skip are left alone):`n`n{0}`n`nEach removal runs on its server as a one-shot SYSTEM task, one at a time, and never restarts the server: the tool runs only uninstallers whose no-restart switch it knows (MSI, Inno Setup, WiX bundles - it adds the switch); any other is skipped, to remove by hand. After a removal the server shows 'reboot advised' until it restarts: plan that reboot as its own step.`n`nContinue?" -f $planText)
     if ($ok -ne 'OK') { Write-PatchLog "$who cancelled at the removal plan" 'WARN'; return @() }
@@ -3291,6 +3421,27 @@ function Update-SoftwareInvLabel {
     $script:Gui['SoftwareInvLabel'].Text = $text
 }
 
+function Get-CheckedInventoryRows {
+    # The rows UNINSTALL goes on with: the products ticked in the inventory list.  A row that is highlighted is not
+    # ticked - the box is at the left of the row, under Server - yet it is what the operator pointed at: with nothing
+    # ticked, one question names the highlighted products, and OK ticks them, so the list shows what the removal plan
+    # is for.  Returns no rows where nothing is ticked or highlighted, or the question was answered Cancel; the
+    # pop-up here has then said why.
+    $grid = $script:Gui['SoftwareInvGrid']
+    $rows = @($grid.CheckedItems | ForEach-Object { $_.Tag } | Where-Object { $_ })
+    if ($rows.Count -gt 0) { return $rows }
+    $marked = @($grid.Items | Where-Object { $_.Selected -and $_.Tag })   # each row's own state: SelectedItems holds nothing before the list has its window handle
+    if ($marked.Count -eq 0) { $null = Show-PatcherMessage -Text 'Tick at least one product in the inventory list first: the box at the left of its row.' -Icon 'Warning'; return @() }
+    $told = @(Get-ProductServerLines -Rows @($marked | ForEach-Object { $_.Tag }))
+    $names = (@($told | Select-Object -First 8) -join "`n"); if ($told.Count -gt 8) { $names += ("`n... and {0} more" -f ($told.Count - 8)) }
+    $ask = Show-PatcherMessage -Title 'No product is ticked' -Buttons 'OKCancel' -Icon 'Question' -Text ("No product is ticked. Highlighted in the inventory list:`n`n{0}`n`nOK ticks {1} and goes on to the removal plan. Cancel leaves the list as it is." -f $names, $(if ($marked.Count -eq 1) { 'it' } else { 'them' }))
+    if ($ask -ne 'OK') { return @() }
+    $script:GridProgrammatic = $true   # the tool's own ticks, not a click (Set-GridTickOnBoxOnly)
+    try { foreach ($it in $marked) { $it.Checked = $true } } finally { $script:GridProgrammatic = $false }
+    Update-SoftwareInvLabel
+    return @($marked | ForEach-Object { $_.Tag })
+}
+
 function Get-SoftwareDetailsHtml {
     param([string]$Name)
     $st = Get-CollectorResult -Name 'SoftwareState' -Server $Name
@@ -3357,7 +3508,7 @@ function Get-SoftwareHelpHtml {
         @((Get-HelpCell '1 to update, 1 not installed' 'lemonchiffon'), 'All packages: what every package of the library would do on this server - shown as a column or not. Yellow for an update or a version behind; "not installed" counts the packages INSTALL would add, ", 1 blocked" the installers that failed vetting. Hover the row for the names.', 'Software library... to show those packages, then tick their installers.'),
         @((Get-HelpCell '12 of 12 current' 'palegreen'), 'All packages: every package installed on the server is at the file''s version or newer ("4 of 4 current, 7 not installed": the same, with seven packages the server does not have).', 'Nothing.'),
         @((Get-HelpCell 'Behind'), 'Older version installed, but the package does not allow Update.', 'Edit... next to its installer and tick Update, if an update is wanted.'),
-        @((Get-HelpCell 'Remove 4.4.2 first'), 'The product is installed from the vendor''s other installer, and the package''s .msi will not run over that copy: the rule is read from the .msi itself (Wireshark''s names the copy its .exe installer leaves). Hover the cell for the .msi''s own words.', 'Remove that copy: tick it in the inventory list and UNINSTALL where its Removal column offers it, by hand on the server where it reads "by hand". Then Check and INSTALL.'),
+        @((Get-HelpCell 'Remove 4.4.2 first'), 'The product is installed from the vendor''s other installer, and the package''s .msi does not take over that copy. Either the .msi refuses to run over it - the rule is read from the .msi itself (Wireshark''s names the copy its .exe installer leaves) - or it would go in beside it: a second entry in Programs and Features for the same folder, because Windows Installer upgrades only what it installed itself. Hover the cell for which.', 'Remove that copy: tick it in the inventory list and UNINSTALL where its Removal column offers it, by hand on the server where it reads "by hand". Then Check and INSTALL.'),
         @((Get-HelpCell 'Not installed'), 'Not installed and the package allows Update only.', 'Nothing.'),
         @((Get-HelpCell 'N/A (hardware)' 'whitesmoke'), 'The package is for other hardware (VMware Tools: VMware virtual machines only).', 'Nothing.'),
         @((Get-HelpCell 'Blocked: file' 'mistyrose'), 'The installer file failed vetting: version unreadable, signature not valid, signer not in Signers, no reboot suppression in its arguments, or an .exe built with a setup program that cannot hold back a restart (NSIS).', 'Hover its row in the installer list; fix the file, or Edit... the package.'),
@@ -3378,7 +3529,7 @@ function Get-SoftwareHelpHtml {
         @(('<span class="btn">&#9745; Stop the Trellix Agent services first</span>'), 'A tick box above STAGE ONLY, off by default (StopTrellixAgentForInstall on the Settings tab; tick it where the agent blocks installs). Ticked: right after the re-check, INSTALL / UPDATE sets the two Trellix Agent services (masvc, macmnsvc) to Disabled and stops them on each server, under the install''s change record, before anything is copied - the field test (October 2026) saw installs fail and roll back with the agent running. A server where that fails is not installed; untick the box to install with the agent running. STAGE ONLY and UNINSTALL never touch the services.', 'part of INSTALL / UPDATE'),
         @((Get-HelpButton 'STAGE ONLY  (ticked installers, ticked servers)' 'lightsteelblue'), 'Copies the ticked installers to C:\WinRMToolkit\software on the ticked servers and verifies them. Nothing is installed.', 'the plan'),
         @((Get-HelpButton 'INSTALL / UPDATE  (ticked installers, ticked servers)' 'tomato'), 'Fresh check, then the ticked installers on the ticked servers, the reboot suppressed.', 'the plan, the change record, the pre-action confirmations (Settings tab), a re-check'),
-        @((Get-HelpButton 'UNINSTALL (ticked products)' 'lightcoral'), 'Removes the products ticked in the inventory list.', 'the plan, the change record, the pre-action confirmations (Settings tab), a last confirmation naming every product, a re-check'),
+        @((Get-HelpButton 'UNINSTALL (ticked products)' 'lightcoral'), 'Removes the products ticked in the inventory list. A highlighted row is not ticked: with nothing ticked, it names the highlighted rows and offers to tick them.', 'the plan, the change record, the pre-action confirmations (Settings tab), a last confirmation naming every product, a re-check'),
         @((Get-HelpButton 'Reboot (ticked)' 'khaki'), 'The O/S Patching console''s reboot: pending servers by default, refused while servicing runs. Afterwards the row says "restarting": the tool looks for WinRM on the server from 20 s on and runs the software check itself when it is back.', 'Yes/No per set, the change record, then who is logged on: Message and reboot in 60 s, Reboot now, or Abort (the O/S Patching Help has the details)'),
         @(((Get-HelpButton 'Start Trellix Agent (ticked)' 'wheat') + ' ' + (Get-HelpButton 'Stop Trellix Agent (ticked)' 'wheat')), 'The two agent services on the ticked servers by hand: Start = Automatic and running (after the install and the reboot - the agent reports to ePO again), Stop = Disabled and stopped. Fresh status first; servers without the agent or already in that state are skipped; Start is refused while an OS patch run is still open on the server. Each server keeps its own record (Application event 940, C:\WinRMToolkit\change-log.txt).', 'a Yes/No naming the servers (No is the default), the change record of ''Trellix Agent services'' (a change record or a maintenance activity by default)'),
         @((Get-HelpButton 'Register...'), 'Next to each * NEW installer in the yellow box under the installer list (a .msi or .exe in any folder under software\ that no package claims yet): a form filled from the file, checked as you type, written into data\software-packages.psd1. Uninstall starts ticked: unticked, the product is protected and UNINSTALL refuses it.', 'none - nothing touches a server'),
@@ -3608,8 +3759,8 @@ function New-SoftwareConsole {
     $right.Controls.Add($btnInstall)
     $right.Controls.Add((New-GuiButton -Text 'UNINSTALL  (ticked products)' -X 10 -Y 326 -W 395 -H 40 -Colour 'LightCoral' -Tip 'The removal plan, the change record, a last confirmation' -OnClick {
         Invoke-GuiAction -Name 'Software removal' -Action {
-            $rows = @($script:Gui['SoftwareInvGrid'].CheckedItems | ForEach-Object { $_.Tag } | Where-Object { $_ })
-            if ($rows.Count -eq 0) { $null = Show-PatcherMessage -Text 'Tick at least one product in the inventory list first.' -Icon 'Warning'; return }
+            $rows = @(Get-CheckedInventoryRows)   # the ticked products - or, with none ticked, the highlighted ones once the operator has had them ticked
+            if ($rows.Count -eq 0) { return }
             # the update lock of each server (15-Sessions.ps1): the rows of a server another session holds are left out
             $servers = @(Confirm-ServerLocks -Servers @($rows | ForEach-Object { [string]$_.Server }) -Action 'Software removal')
             $rows = @($rows | Where-Object { $servers -contains [string]$_.Server }); if ($rows.Count -eq 0) { return }

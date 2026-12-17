@@ -134,6 +134,20 @@
             Modes            = @('Install', 'Update')   # no Uninstall: "Microsoft Edge*" is a protected product (below)
             Signers          = @('Microsoft Corporation')
         }
+
+        @{
+            # registered in the Software tab on 2026-12-17 from Notepad++\npp.8.9.9.1.Installer.x64.msi
+            Id               = 'Notepad++ (x64)'
+            Name             = 'Notepad++ (x64)'
+            Folder           = 'Notepad++'
+            Match            = 'Notepad++ (*x64)'
+            FilePattern      = 'npp.*.Installer.x64.msi'
+            VersionFrom      = 'msi'
+            Installer        = 'msi'
+            Arguments        = ''
+            Modes            = @('Install', 'Update', 'Uninstall')
+            Signers          = @('NOTEPAD++')
+        }
     )
 
     # Products the UNINSTALL button never removes, whatever is ticked (-like patterns against the DisplayName).

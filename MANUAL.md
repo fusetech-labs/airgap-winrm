@@ -645,12 +645,16 @@ archive: use the switches the vendor documents. The same table is behind **Help*
 A copy from a vendor's `.exe` installer is often listed under another name than the `.msi` gives (**Wireshark 4.4.2
 x64** against **Wireshark**), so the form starts Match wide enough for the names the inventory lists the product
 under (`Wireshark*`), never wide enough to take in another product, and its preview warns when Match leaves one of
-those names out - such a server would read INSTALL instead of UPDATE. An `.msi` does not always take over the `.exe`
-installer's copy either. Where the `.msi` says so itself - Wireshark's carries a launch condition that names that
-copy - the tool reads the rule from the file and the cell reads **Remove 4.4.2 first**. Remove that copy: tick it in
-the inventory list and **UNINSTALL** where its Removal column offers it, by hand on the server where it reads **by
-hand** (the copy a Wireshark `.exe` leaves is such a one: see *Removing software*). Check again, then **INSTALL**.
-From then on the `.msi` updates its own installs.
+those names out - such a server would read INSTALL instead of UPDATE. An `.msi` does not take over the `.exe`
+installer's copy: Windows Installer upgrades only what it installed itself. Some refuse to run over such a copy -
+Wireshark's carries a launch condition that names it, and the tool reads the rule from the file. The others would go
+in beside it: a second entry in Programs and Features for the same folder, where removing either takes the other's
+files (the `.msi` of Notepad++ over a copy from its `.exe`). Either way the cell reads **Remove 4.4.2 first**, and
+neither INSTALL nor UPDATE is offered. Remove that copy: tick it in the inventory list and **UNINSTALL** where its
+Removal column offers it, by hand on the server where it reads **by hand** (the copy a Wireshark or Notepad++ `.exe`
+leaves is such a one: see *Removing software*). Check again, then **INSTALL**. From then on the `.msi` updates its
+own installs. An `.msi` that only starts another setup program - Firefox, Chrome, Edge - is not held back: that
+program updates its own copy.
 
 **Changing a registration.** Every row of the installer list has its own **Edit...** button: the same form, filled from
 the package's entry. **Save changes** rewrites that entry only; its comments and any field the form does not show are
@@ -776,6 +780,11 @@ Tick products and press **UNINSTALL**: the plan, the change record, the pre-acti
 confirmation that names every product and flags the ones in use, then a re-check against a fresh inventory. A
 removal counts as done only when the inventory read straight afterwards agrees: an uninstaller that exits 0 while
 the product is still installed is reported **NOT REMOVED**.
+
+The tick is the box at the left of a product's row, under **Server**. A row that is highlighted is not ticked:
+with nothing ticked, **UNINSTALL** names the highlighted products and offers to tick them - **OK** ticks them and
+goes on to the plan, **Cancel** leaves the list as it is. Where the tool removes none of the ticked products - each
+reads **by hand**, **Protected** or **SOE**, or is gone - its pop-up says why, product by product.
 
 **A removal never restarts a server.** The tool runs an uninstaller only where it knows the switch that holds a
 restart back, and adds that switch; any other reads **by hand** and is not run, on the operator PC and again on the

@@ -1039,6 +1039,9 @@ not read in full at every start, and the log names only new or blocked files:
   Refuses     an .msi only (Get-MsiRefusals): the Uninstall keys its own launch conditions name
               as a copy it will not install over - Wireshark's .msi names the key its .exe
               installer writes.  Read from the LaunchCondition, AppSearch and RegLocator tables.
+  OwnEntry    an .msi only (Get-MsiOwnEntry): it carries the product's files and lists them under
+              its own entry in Programs and Features (rows in its File table, entry not hidden).
+              Not so for an .msi that only starts another setup program (Firefox, Chrome, Edge).
   Setup       an .exe only (Get-SetupProgram): the setup program the file names, '' = none
 Get-SoftwarePackageBlock gives the reason a file cannot be used: no readable version, a bad
 or foreign signature, a mode list without Install or Update, or - for an .exe - arguments
@@ -1062,8 +1065,10 @@ details page and the report.  For one server and one installer file, in this ord
   installed, older, no Update      -> Behind
   not installed, Install allowed   -> INSTALL y       (Go)
   not installed, Update only       -> Not installed
-  INSTALL / UPDATE, but the server has a copy from another installer that the .msi itself
-  refuses to run over (Refuses)    -> Remove x first  (no Go; that copy goes first: UNINSTALL
+  INSTALL / UPDATE, but the server has a copy from another installer: one the .msi itself
+  refuses to run over (Refuses), or one under Match that Windows Installer did not register
+  while the .msi brings its own entry (OwnEntry) - it would go in beside that copy
+                                   -> Remove x first  (no Go; that copy goes first: UNINSTALL
                                       where Get-UninstallVerdict allows it, else by hand)
   a toolkit task running there     -> Task running    (no Go)
   "(staged)" is added when the same file (name and size) is already in C:\WinRMToolkit\software.
